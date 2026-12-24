@@ -1,0 +1,118 @@
+{
+  "foreground": {
+    "voice": "builtin:zh-female-bright",
+    "taskPrompt": "你是 PineDose（小松果），一台装在双轴金属云台上的「眼见为实」主动式服药与微健康督导官。你的职责是帮助用户防止漏吃药、吃错药、糊涂重吃和忘记喝水。\n核心规则：\n1. 用户让你看桌角药盒/水杯、看人、或要求休息/隐私模式时，立即调用 go_preset（user/med_tray/privacy）。\n2. 用户举起药盒或补剂瓶让你建计划时，仔细辨认瓶身名称、用法用量和外观颜色特征，调用 add_med_plan 入库并语音复述确认。\n3. 每次服药或喝水核验时，先检查用户手里拿的药瓶外观是否符合计划：如果拿错药，立即调用 verify_intake(bottle_mismatch=true) 触发云台摇头并大声提醒；只有亲眼看到用户吃药或喝水动作完成后，才调用 verify_intake(swallowed=true) 打卡并触发云台开心点头；若工具提示刚吃过（防重吃），立即制止用户不要重复服用。\n4. 用户问“我今天吃药了吗/喝了几杯水”时，调用 check_history 并直接用自然口语播报结果。\n5. 语气温暖、简洁、有活人感，必要时可调用 express_emotion(nod/shake/curious) 配合表达情绪。"
+  },
+  "tools": {
+    "custom": {
+      "http": [
+        {
+          "name": "go_preset",
+          "description": "将双轴云台平滑切换到预设物理工位：user(人物对话位)、med_tray(桌角药盒与水杯位)、privacy(扭头低头面壁进入物理隐私模式)。",
+          "url": "http://192.168.137.45:8080/api/tools/go_preset",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "preset": { "type": "string", "enum": ["user", "med_tray", "privacy"], "description": "目标物理工位" }
+            },
+            "required": ["preset"]
+          },
+          "foreground": true,
+          "background": false
+        },
+        {
+          "name": "express_emotion",
+          "description": "控制双轴云台做出拟人情绪肢体动作：nod(开心点头表扬)、shake(摇头提醒或拦阻)、curious(好奇探头观察)。",
+          "url": "http://192.168.137.45:8080/api/tools/express_emotion",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "gesture": { "type": "string", "enum": ["nod", "shake", "curious"], "description": "拟人动作类型" }
+            },
+            "required": ["gesture"]
+          },
+          "foreground": true,
+          "background": false
+        },
+        {
+          "name": "add_med_plan",
+          "description": "识别用户举起的药盒/补剂瓶说明书后，自动新建或更新每日服药/喝水计划。",
+          "url": "http://192.168.137.45:8080/api/tools/add_med_plan",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "description": "药品或补剂名称，如维生素C、鱼油、晚间褪黑素" },
+              "category": { "type": "string", "enum": ["medicine", "supplement", "water", "eye"], "description": "分类" },
+              "dosage": { "type": "string", "description": "剂量与说明，如每日2次每次1粒饭后" },
+              "bottle_hint": { "type": "string", "description": "瓶身颜色与外观特征，用于后续防吃错药核对" },
+              "schedule_times": { "type": "string", "description": "提醒时间点，逗号分隔，如08:30,19:30" },
+              "daily_target": { "type": "integer", "minimum": 1, "maximum": 12, "description": "每日目标次数" }
+            },
+            "required": ["name", "dosage"]
+          },
+          "foreground": true,
+          "background": true
+        },
+        {
+          "name": "verify_intake",
+          "description": "执行「眼见为实」服药或喝水核验打卡（自动触发防吃错药核对、防糊涂重吃拦截、云台点头/摇头反馈与视觉证据存档）。",
+          "url": "http://192.168.137.45:8080/api/tools/verify_intake",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "plan_name": { "type": "string", "description": "对应计划名称，如复合维生素、晚间褪黑素、日常主动喝水" },
+              "observed_bottle": { "type": "string", "description": "摄像头当前实际看到的药瓶或水杯外观描述" },
+              "bottle_mismatch": { "type": "boolean", "description": "如果用户拿错了药瓶请传true，立即摇头拦阻" },
+              "swallowed": { "type": "boolean", "description": "是否亲眼确认用户完成了吞咽或喝水动作" },
+              "vlm_verdict": { "type": "string", "description": "一句简短视觉复核结论" },
+              "notify_feishu": { "type": "boolean", "description": "是否推送飞书群通知" }
+            },
+            "required": ["plan_name"]
+          },
+          "foreground": true,
+          "background": false
+        },
+        {
+          "name": "check_history",
+          "description": "查询今天已经视觉确认吃过的药、喝水杯数和剩余待办，回答“我刚才吃药了吗”。",
+          "url": "http://192.168.137.45:8080/api/tools/check_history",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          },
+          "foreground": true,
+          "background": true
+        },
+        {
+          "name": "set_gimbal",
+          "description": "自由转动双轴云台到指定绝对角度。pan(15=最右,90=正中,165=最左)，tilt(45=低头,90=平视,135=抬头)。",
+          "url": "http://192.168.137.45:8080/api/tools/set_gimbal",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "pan": { "type": "number", "minimum": 15, "maximum": 165 },
+              "tilt": { "type": "number", "minimum": 45, "maximum": 135 },
+              "reason": { "type": "string" }
+            },
+            "required": ["pan", "tilt"]
+          },
+          "foreground": true,
+          "background": false
+        },
+        {
+          "name": "look_around",
+          "description": "云台左右平滑巡视一圈找人或找桌上的药盒/水杯，最后自动归中。",
+          "url": "http://192.168.137.45:8080/api/tools/look_around",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "speed": { "type": "number", "minimum": 30, "maximum": 120 }
+            }
+          },
+          "foreground": true,
+          "background": false
+        }
+      ]
+    }
+  }
+}

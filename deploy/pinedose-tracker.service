@@ -1,0 +1,15 @@
+[Unit]
+Description=PineDose MaixCAM2 Tracker & Robot Eyes Face UI (:8091)
+After=network-online.target pinedose-speaker.service
+Conflicts=launcher.service
+
+[Service]
+Type=simple
+WorkingDirectory=/maixapp/apps/pinedose_tracker
+ExecStartPre=-/bin/systemctl stop launcher.service
+ExecStart=/bin/bash -lc "exec /usr/bin/python3 -u /maixapp/apps/pinedose_tracker/main.py"
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

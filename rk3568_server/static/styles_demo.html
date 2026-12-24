@@ -1,0 +1,2548 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PineDose · 智能桌面健康伴侣多风格体验台</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+      min-height: 100vh;
+      transition: background 0.32s ease, color 0.32s ease;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* =========================================================================
+       顶部全局悬浮切换栏（始终置顶，一键切换三套方案或安全返回调试台）
+       ========================================================================= */
+    .switcher-bar {
+      position: sticky;
+      top: 0;
+      z-index: 500;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      padding: 10px 22px;
+      background: rgba(10, 15, 28, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+      color: #f8fafc;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+    }
+
+    .switcher-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .switcher-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #10b981, #06b6d4);
+      color: #042f2e;
+      font-weight: 900;
+      font-size: 13px;
+      display: grid;
+      place-items: center;
+      letter-spacing: -0.03em;
+    }
+
+    .switcher-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #e2e8f0;
+      letter-spacing: 0.01em;
+    }
+
+    .switcher-live-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: #94a3b8;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .switcher-live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #10b981;
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
+    }
+
+    .switcher-pills {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .sw-btn {
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      background: rgba(30, 41, 59, 0.78);
+      color: #e2e8f0;
+      padding: 7px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      font-family: inherit;
+    }
+
+    .sw-btn:hover {
+      background: rgba(51, 65, 85, 0.95);
+      border-color: rgba(203, 213, 225, 0.55);
+      transform: translateY(-1px);
+    }
+
+    .sw-btn.active {
+      background: linear-gradient(135deg, #10b981, #06b6d4);
+      color: #042f2e;
+      border-color: transparent;
+      box-shadow: 0 4px 14px rgba(16, 185, 129, 0.38);
+    }
+
+    .sw-btn.back-btn {
+      background: rgba(15, 23, 42, 0.9);
+      border-color: rgba(56, 189, 248, 0.42);
+      color: #7dd3fc;
+    }
+
+    .sw-btn.back-btn:hover {
+      background: rgba(14, 116, 144, 0.35);
+      color: #e0f2fe;
+    }
+
+    .theme-view { display: none; }
+    .theme-view.active { display: block; animation: viewFade 0.24s ease; }
+
+    @keyframes viewFade {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* 全局 Toast 提示 */
+    .toast {
+      position: fixed;
+      bottom: 26px;
+      left: 50%;
+      transform: translateX(-50%) translateY(18px);
+      background: rgba(15, 23, 42, 0.95);
+      color: #f8fafc;
+      border: 1px solid rgba(56, 189, 248, 0.38);
+      padding: 12px 24px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 600;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.24s ease;
+      z-index: 950;
+      max-width: 92vw;
+      text-align: center;
+      backdrop-filter: blur(12px);
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* 全局图片点击放大 Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 980;
+      background: rgba(2, 6, 23, 0.86);
+      backdrop-filter: blur(10px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .lightbox.open { display: flex; }
+
+    .lightbox-card {
+      max-width: min(920px, 94vw);
+      max-height: 90vh;
+      background: #0f172a;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      border-radius: 20px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+
+    .lightbox-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      color: #f8fafc;
+    }
+
+    .lightbox-title { font-size: 15px; font-weight: 700; }
+
+    .lightbox-close {
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(30, 41, 59, 0.9);
+      color: #f8fafc;
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .lightbox-img {
+      max-width: 100%;
+      max-height: 70vh;
+      object-fit: contain;
+      border-radius: 12px;
+      background: #020617;
+    }
+
+    .lightbox-caption {
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+
+    /* =========================================================================
+       方案一：极简苹果风（minimal）
+       温暖浅灰白底 #f5f5f7 · 纯白大圆角毛玻璃 · 克制排版与大留白
+       ========================================================================= */
+    body.mode-minimal {
+      background:
+        radial-gradient(circle at 12% 0%, rgba(16, 185, 129, 0.08), transparent 42%),
+        radial-gradient(circle at 88% 8%, rgba(56, 189, 248, 0.08), transparent 38%),
+        #f5f5f7;
+      color: #1d1d1f;
+    }
+
+    .min-wrap {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 36px 24px 72px;
+    }
+
+    .min-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-bottom: 24px;
+    }
+
+    .min-title-group h1 {
+      font-size: 32px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: #1d1d1f;
+    }
+
+    .min-title-group p {
+      margin-top: 6px;
+      font-size: 15px;
+      color: #6e6e73;
+      font-weight: 500;
+    }
+
+    /* 双模式胶囊开关 */
+    .min-seg {
+      display: inline-flex;
+      padding: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.78);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(0, 0, 0, 0.06);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.05);
+      gap: 4px;
+    }
+
+    .min-seg-btn {
+      border: none;
+      background: transparent;
+      color: #6e6e73;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 9px 18px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.22s ease;
+    }
+
+    .min-seg-btn.active {
+      background: #1d1d1f;
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(29, 29, 31, 0.22);
+    }
+
+    /* 极简状态胶囊条 */
+    .min-status-pill {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 15px 22px;
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.82);
+      backdrop-filter: blur(22px);
+      border: 1px solid rgba(255, 255, 255, 0.9);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.04);
+      margin-bottom: 24px;
+      transition: all 0.25s ease;
+    }
+
+    .min-status-pill.searching {
+      background: rgba(255, 247, 237, 0.94);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #9a3412;
+    }
+
+    .min-status-pill.waiting {
+      background: rgba(236, 253, 245, 0.94);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: #065f46;
+    }
+
+    .min-status-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .min-pulse-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #34c759;
+      flex-shrink: 0;
+    }
+
+    .min-status-pill.searching .min-pulse-dot {
+      background: #ff9500;
+      box-shadow: 0 0 0 5px rgba(255, 149, 0, 0.18);
+    }
+
+    .min-status-pill.waiting .min-pulse-dot {
+      background: #10b981;
+      box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.18);
+    }
+
+    .min-status-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .min-chip-btn {
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      background: rgba(255, 255, 255, 0.92);
+      color: #1d1d1f;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .min-chip-btn:hover { background: #ffffff; transform: translateY(-1px); box-shadow: 0 4px 10px rgba(0, 0, 0, 0.06); }
+    .min-chip-btn.primary { background: #10b981; border-color: transparent; color: #ffffff; }
+    .min-chip-btn.warn { background: #fef3c7; border-color: #fde68a; color: #92400e; }
+
+    /* 极简主布局：高清画面 + 进度与演示 */
+    .min-hero-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 24px;
+      margin-bottom: 28px;
+      align-items: stretch;
+    }
+
+    @media (max-width: 860px) {
+      .min-hero-grid { grid-template-columns: 1fr; }
+    }
+
+    .min-glass-card {
+      background: rgba(255, 255, 255, 0.84);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      border: 1px solid rgba(255, 255, 255, 0.95);
+      border-radius: 28px;
+      padding: 26px;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.045);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .min-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .min-card-head h2 {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: #1d1d1f;
+    }
+
+    .min-meta-tag {
+      font-size: 12px;
+      font-weight: 600;
+      color: #6e6e73;
+      background: rgba(0, 0, 0, 0.045);
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .min-video-frame {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      border-radius: 20px;
+      overflow: hidden;
+      background: #111827;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .min-video-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .min-video-fallback {
+      display: none;
+      padding: 24px;
+      text-align: center;
+      color: #9ca3af;
+      font-size: 14px;
+      line-height: 1.7;
+    }
+
+    .min-video-badge {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(29, 29, 31, 0.68);
+      backdrop-filter: blur(10px);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+      z-index: 2;
+    }
+
+    /* 今日进度大进度条 */
+    .min-progress-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .min-prog-block {
+      background: rgba(245, 245, 247, 0.85);
+      border-radius: 20px;
+      padding: 18px 20px;
+      border: 1px solid rgba(0, 0, 0, 0.04);
+    }
+
+    .min-prog-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 10px;
+    }
+
+    .min-prog-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #1d1d1f;
+    }
+
+    .min-prog-num {
+      font-size: 24px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+      color: #1d1d1f;
+    }
+
+    .min-prog-track {
+      height: 14px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.08);
+      overflow: hidden;
+    }
+
+    .min-prog-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .min-prog-fill.med { background: linear-gradient(90deg, #34c759, #10b981); }
+    .min-prog-fill.water { background: linear-gradient(90deg, #38bdf8, #007aff); }
+
+    .min-prog-sub {
+      margin-top: 8px;
+      font-size: 12px;
+      color: #6e6e73;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* 极简 2 个一键演示大按钮 */
+    .min-demo-pair {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: auto;
+    }
+
+    @media (max-width: 520px) {
+      .min-demo-pair { grid-template-columns: 1fr; }
+    }
+
+    .min-big-demo {
+      border: none;
+      border-radius: 20px;
+      padding: 18px 16px;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      transition: all 0.2s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .min-big-demo.privacy {
+      background: linear-gradient(135deg, #1d1d1f, #334155);
+      color: #ffffff;
+      box-shadow: 0 10px 24px rgba(29, 29, 31, 0.22);
+    }
+
+    .min-big-demo.companion {
+      background: linear-gradient(135deg, #007aff, #0ea5e9);
+      color: #ffffff;
+      box-shadow: 0 10px 24px rgba(0, 122, 255, 0.24);
+    }
+
+    .min-big-demo:hover { transform: translateY(-2px); filter: brightness(1.05); }
+    .min-big-demo:active { transform: translateY(0); }
+
+    .min-big-demo .t { font-size: 15px; font-weight: 700; }
+    .min-big-demo .d { font-size: 12px; opacity: 0.85; line-height: 1.4; }
+
+    .min-quick-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* 极简简洁照片打卡墙 */
+    .min-wall-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 16px;
+    }
+
+    .min-photo-card {
+      background: rgba(245, 245, 247, 0.8);
+      border: 1px solid rgba(0, 0, 0, 0.05);
+      border-radius: 20px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .min-photo-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.07);
+    }
+
+    .min-photo-thumb {
+      width: 100%;
+      height: 144px;
+      object-fit: cover;
+      background: #e5e7eb;
+      cursor: zoom-in;
+      display: block;
+    }
+
+    .min-photo-placeholder {
+      width: 100%;
+      height: 92px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 30px;
+      background: linear-gradient(135deg, #ecfdf5, #eff6ff);
+    }
+
+    .min-photo-placeholder.blocked {
+      background: linear-gradient(135deg, #fef2f2, #fffbeb);
+    }
+
+    .min-photo-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .min-photo-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .min-photo-name { font-size: 14px; font-weight: 700; color: #1d1d1f; }
+    .min-photo-time { font-size: 12px; color: #6e6e73; font-variant-numeric: tabular-nums; }
+    .min-photo-desc { font-size: 12px; color: #4b5563; line-height: 1.5; }
+
+    /* =========================================================================
+       方案二：老年友好大字版（elder）
+       护眼暖杏/浅米黄高对比度 #fffbeb/#ffffff · 标题>=34px · 状态>=24px · 按钮>=64px
+       ========================================================================= */
+    body.mode-elder {
+      background: #fffbeb;
+      color: #1c1917;
+    }
+
+    .eld-wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 28px 20px 72px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    .eld-header {
+      background: #ffffff;
+      border: 4px solid #f59e0b;
+      border-radius: 28px;
+      padding: 26px 28px;
+      box-shadow: 0 10px 30px rgba(180, 83, 9, 0.08);
+    }
+
+    .eld-title {
+      font-size: 38px;
+      font-weight: 900;
+      line-height: 1.25;
+      color: #1c1917;
+      letter-spacing: -0.01em;
+    }
+
+    .eld-subtitle {
+      margin-top: 10px;
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.45;
+      color: #57534e;
+    }
+
+    /* 暖色超粗语义状态横幅（>=24px） */
+    .eld-banner {
+      border-radius: 28px;
+      padding: 26px 28px;
+      border: 4px solid #d97706;
+      background: #fef3c7;
+      color: #78350f;
+      box-shadow: 0 10px 28px rgba(217, 119, 6, 0.14);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      transition: all 0.25s ease;
+    }
+
+    .eld-banner.searching {
+      background: #ffedd5;
+      border-color: #ea580c;
+      color: #7c2d12;
+    }
+
+    .eld-banner.waiting-med {
+      background: #d1fae5;
+      border-color: #059669;
+      color: #064e3b;
+    }
+
+    .eld-banner.waiting-water {
+      background: #e0f2fe;
+      border-color: #0284c7;
+      color: #0c4a6e;
+    }
+
+    .eld-banner.privacy {
+      background: #f5f5f4;
+      border-color: #78716c;
+      color: #292524;
+    }
+
+    .eld-banner-state {
+      font-size: 30px;
+      font-weight: 900;
+      line-height: 1.35;
+    }
+
+    .eld-banner-msg {
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.5;
+    }
+
+    .eld-banner-ops {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 4px;
+    }
+
+    .eld-inline-btn {
+      min-height: 64px;
+      padding: 14px 24px;
+      border-radius: 18px;
+      border: 3px solid #1c1917;
+      background: #ffffff;
+      color: #1c1917;
+      font-family: inherit;
+      font-size: 22px;
+      font-weight: 900;
+      cursor: pointer;
+    }
+
+    .eld-inline-btn.go { background: #15803d; border-color: #14532d; color: #ffffff; }
+
+    /* 4 个超大触控按钮（>=64px） */
+    .eld-action-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 18px;
+    }
+
+    @media (max-width: 720px) {
+      .eld-action-grid { grid-template-columns: 1fr; }
+    }
+
+    .eld-big-btn {
+      min-height: 112px;
+      padding: 22px 24px;
+      border-radius: 26px;
+      border: 4px solid transparent;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 8px;
+      transition: transform 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .eld-big-btn:hover { transform: translateY(-2px); }
+    .eld-big-btn:active { transform: scale(0.985); }
+
+    .eld-big-btn.voice {
+      background: #fff7ed;
+      border-color: #ea580c;
+      color: #7c2d12;
+      box-shadow: 0 8px 22px rgba(234, 88, 12, 0.14);
+    }
+
+    .eld-big-btn.demo {
+      background: #ecfdf5;
+      border-color: #059669;
+      color: #064e3b;
+      box-shadow: 0 8px 22px rgba(5, 150, 105, 0.14);
+    }
+
+    .eld-big-btn.rest {
+      background: #f5f5f4;
+      border-color: #57534e;
+      color: #1c1917;
+      box-shadow: 0 8px 22px rgba(87, 83, 78, 0.12);
+    }
+
+    .eld-big-btn.wake {
+      background: #eff6ff;
+      border-color: #2563eb;
+      color: #1e3a8a;
+      box-shadow: 0 8px 22px rgba(37, 99, 235, 0.14);
+    }
+
+    .eld-big-btn .main {
+      font-size: 28px;
+      font-weight: 900;
+      line-height: 1.25;
+    }
+
+    .eld-big-btn .sub {
+      font-size: 20px;
+      font-weight: 700;
+      opacity: 0.9;
+    }
+
+    /* 老年版实况窗口 + 今日计划 */
+    .eld-mid-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+
+    @media (max-width: 820px) {
+      .eld-mid-grid { grid-template-columns: 1fr; }
+    }
+
+    .eld-card {
+      background: #ffffff;
+      border: 4px solid #e7e5e4;
+      border-radius: 26px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.04);
+    }
+
+    .eld-card h2 {
+      font-size: 28px;
+      font-weight: 900;
+      color: #1c1917;
+    }
+
+    .eld-cam-box {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      border-radius: 18px;
+      overflow: hidden;
+      border: 3px solid #d6d3d1;
+      background: #292524;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .eld-cam-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .eld-cam-fallback {
+      display: none;
+      color: #fafaf9;
+      font-size: 22px;
+      font-weight: 700;
+      text-align: center;
+      padding: 20px;
+      line-height: 1.5;
+    }
+
+    .eld-stat-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    .eld-stat-box {
+      background: #fffbeb;
+      border: 3px solid #fbbf24;
+      border-radius: 20px;
+      padding: 18px;
+      text-align: center;
+    }
+
+    .eld-stat-box.water {
+      background: #f0f9ff;
+      border-color: #38bdf8;
+    }
+
+    .eld-stat-k { font-size: 22px; font-weight: 800; color: #44403c; }
+    .eld-stat-v { font-size: 36px; font-weight: 900; color: #1c1917; margin-top: 6px; font-variant-numeric: tabular-nums; }
+
+    /* 超大图文证据卡片 */
+    .eld-evidence-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 18px;
+    }
+
+    .eld-ev-card {
+      background: #ffffff;
+      border: 4px solid #16a34a;
+      border-radius: 24px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.05);
+    }
+
+    .eld-ev-card.blocked {
+      border-color: #dc2626;
+      background: #fef2f2;
+    }
+
+    .eld-ev-img {
+      width: 100%;
+      height: 190px;
+      object-fit: cover;
+      cursor: zoom-in;
+      display: block;
+      background: #f5f5f4;
+    }
+
+    .eld-ev-noimg {
+      height: 110px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 42px;
+      background: #f0fdf4;
+    }
+
+    .eld-ev-card.blocked .eld-ev-noimg {
+      background: #fee2e2;
+    }
+
+    .eld-ev-body {
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .eld-ev-title { font-size: 24px; font-weight: 900; color: #1c1917; }
+    .eld-ev-time { font-size: 20px; font-weight: 700; color: #57534e; font-variant-numeric: tabular-nums; }
+    .eld-ev-desc { font-size: 20px; font-weight: 600; color: #292524; line-height: 1.5; }
+
+    /* =========================================================================
+       方案三：专业丰富路演大屏（rich）
+       深邃赛博/医疗科技暗色仪表盘 #070b14 + 青绿/紫渐变微光边框
+       ========================================================================= */
+    body.mode-rich {
+      background:
+        radial-gradient(circle at 15% 10%, rgba(16, 185, 129, 0.14), transparent 36%),
+        radial-gradient(circle at 85% 12%, rgba(139, 92, 246, 0.16), transparent 38%),
+        radial-gradient(circle at 50% 95%, rgba(6, 182, 212, 0.10), transparent 45%),
+        #070b14;
+      color: #f1f5f9;
+    }
+
+    .rich-wrap {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 20px 64px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .rich-card {
+      position: relative;
+      background: linear-gradient(160deg, rgba(15, 23, 42, 0.92), rgba(7, 11, 20, 0.96));
+      border-radius: 18px;
+      padding: 18px;
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      box-shadow:
+        0 0 0 1px rgba(139, 92, 246, 0.12),
+        0 14px 38px rgba(0, 0, 0, 0.45);
+    }
+
+    .rich-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 14px;
+      background: linear-gradient(135deg, rgba(13, 24, 44, 0.95), rgba(17, 17, 39, 0.95));
+      border: 1px solid rgba(45, 212, 191, 0.28);
+      border-radius: 18px;
+      padding: 16px 22px;
+      box-shadow: 0 0 28px rgba(6, 182, 212, 0.12);
+    }
+
+    .rich-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .rich-badge {
+      width: 46px;
+      height: 46px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #10b981, #06b6d4 55%, #8b5cf6);
+      color: #03151d;
+      font-weight: 900;
+      font-size: 18px;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 22px rgba(6, 182, 212, 0.45);
+    }
+
+    .rich-brand h1 {
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: 0.01em;
+      background: linear-gradient(90deg, #f8fafc, #67e8f9 60%, #c4b5fd);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .rich-brand p {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-top: 3px;
+    }
+
+    .rich-status-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .rich-pill {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #cbd5e1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rich-pill.cyan { border-color: rgba(6, 182, 212, 0.45); color: #67e8f9; background: rgba(6, 182, 212, 0.12); }
+    .rich-pill.green { border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; background: rgba(16, 185, 129, 0.14); }
+    .rich-pill.purple { border-color: rgba(139, 92, 246, 0.45); color: #ddd6fe; background: rgba(139, 92, 246, 0.14); }
+
+    /* 3 大核心 KPI 卡片 */
+    .rich-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+
+    @media (max-width: 900px) { .rich-kpi-grid { grid-template-columns: 1fr; } }
+
+    .rich-kpi {
+      background: linear-gradient(155deg, rgba(16, 24, 43, 0.95), rgba(9, 14, 26, 0.98));
+      border: 1px solid rgba(56, 189, 248, 0.24);
+      border-radius: 16px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    }
+
+    .rich-kpi.glow-green { border-color: rgba(16, 185, 129, 0.42); }
+    .rich-kpi.glow-amber { border-color: rgba(245, 158, 11, 0.42); }
+    .rich-kpi.glow-purple { border-color: rgba(139, 92, 246, 0.45); }
+
+    .rich-kpi-lbl { font-size: 12px; font-weight: 700; color: #94a3b8; }
+    .rich-kpi-val { font-size: 30px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.1; }
+    .rich-kpi-sub { font-size: 12px; color: #94a3b8; line-height: 1.4; }
+
+    .rich-bar-track {
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.9);
+      overflow: hidden;
+    }
+
+    .rich-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #10b981, #06b6d4);
+      transition: width 0.28s ease;
+    }
+
+    .rich-bar-fill.water { background: linear-gradient(90deg, #06b6d4, #8b5cf6); }
+
+    /* 状态提示条 */
+    .rich-rem-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 18px;
+      border-radius: 14px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(139, 92, 246, 0.35);
+      font-size: 13px;
+      font-weight: 600;
+      color: #e2e8f0;
+    }
+
+    .rich-rem-bar.searching {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.26), rgba(234, 88, 12, 0.24));
+      border-color: #f59e0b;
+    }
+
+    .rich-rem-bar.waiting {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(6, 182, 212, 0.22));
+      border-color: #10b981;
+    }
+
+    /* 主网格：左（视频 + 雷达） 右（操控 + 证据墙） */
+    .rich-main-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.15fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 1024px) { .rich-main-grid { grid-template-columns: 1fr; } }
+
+    .rich-col {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .rich-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .rich-card-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .rich-video-box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      background: #030712;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .rich-video-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .rich-video-fallback {
+      display: none;
+      text-align: center;
+      color: #64748b;
+      font-size: 13px;
+      padding: 20px;
+      line-height: 1.6;
+    }
+
+    .rich-video-hud {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.78);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #6ee7b7;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    /* 雷达图区域 */
+    .rich-radar-box {
+      background: #050914;
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rich-radar-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      cursor: crosshair;
+      user-select: none;
+    }
+
+    .rich-telemetry {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .rich-tele-item {
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 10px;
+      padding: 8px 10px;
+      text-align: center;
+    }
+
+    .rich-tele-item .k { font-size: 11px; color: #94a3b8; }
+    .rich-tele-item .v { font-size: 13px; font-weight: 800; color: #67e8f9; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+    /* 操控区按钮网格 */
+    .rich-ctrl-section {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .rich-ctrl-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #94a3b8;
+    }
+
+    .rich-btn-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .r-btn {
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 8px 13px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.92);
+      color: #e2e8f0;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .r-btn:hover { border-color: #38bdf8; color: #ffffff; transform: translateY(-1px); }
+    .r-btn:active { transform: translateY(0); }
+
+    .r-btn.active-mode {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(6, 182, 212, 0.28));
+      border-color: #2dd4bf;
+      color: #6ee7b7;
+      box-shadow: 0 0 14px rgba(16, 185, 129, 0.25);
+    }
+
+    .r-btn.hero-purple {
+      background: linear-gradient(135deg, #7c3aed, #2563eb);
+      border-color: transparent;
+      color: #ffffff;
+      box-shadow: 0 4px 16px rgba(124, 58, 237, 0.35);
+    }
+
+    .r-btn.hero-cyan {
+      background: linear-gradient(135deg, #059669, #0284c7);
+      border-color: transparent;
+      color: #ffffff;
+      box-shadow: 0 4px 16px rgba(6, 182, 212, 0.32);
+    }
+
+    .r-btn.emerald { background: rgba(16, 185, 129, 0.18); border-color: rgba(16, 185, 129, 0.55); color: #6ee7b7; }
+    .r-btn.cyan { background: rgba(6, 182, 212, 0.18); border-color: rgba(6, 182, 212, 0.55); color: #67e8f9; }
+    .r-btn.amber { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.55); color: #fcd34d; }
+    .r-btn.purple { background: rgba(139, 92, 246, 0.18); border-color: rgba(139, 92, 246, 0.55); color: #ddd6fe; }
+    .r-btn.danger { background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+
+    /* 证据墙 */
+    .rich-evidence-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 12px;
+      max-height: 440px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+
+    .rich-ev-card {
+      background: rgba(9, 14, 28, 0.92);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      border-left: 4px solid #10b981;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .rich-ev-card.blocked {
+      border-left-color: #ef4444;
+      border-color: rgba(239, 68, 68, 0.3);
+    }
+
+    .rich-ev-img {
+      width: 100%;
+      height: 124px;
+      object-fit: cover;
+      cursor: zoom-in;
+      background: #020617;
+      display: block;
+    }
+
+    .rich-ev-body {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .rich-ev-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .rich-ev-time {
+      font-size: 11px;
+      color: #64748b;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rich-ev-verdict {
+      font-size: 11px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
+    .rich-plan-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .rich-plan-chip {
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 10px;
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .rich-plan-chip .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body class="mode-minimal">
+  <!-- 顶部全局悬浮切换栏 -->
+  <nav class="switcher-bar" aria-label="界面风格切换">
+    <div class="switcher-brand">
+      <div class="switcher-logo">PD</div>
+      <span class="switcher-title">PineDose 多风格实时界面</span>
+      <span class="switcher-live-chip">
+        <span class="switcher-live-dot"></span>
+        <span id="globalLiveMeta">连接后端中...</span>
+      </span>
+    </div>
+    <div class="switcher-pills">
+      <button id="sw-minimal" class="sw-btn active" type="button" onclick="setTheme('minimal')">① 极简苹果风</button>
+      <button id="sw-elder" class="sw-btn" type="button" onclick="setTheme('elder')">② 老年友好大字版</button>
+      <button id="sw-rich" class="sw-btn" type="button" onclick="setTheme('rich')">③ 专业丰富路演大屏</button>
+      <button class="sw-btn back-btn" type="button" onclick="navigateToIndex()">④ 返回工程调试台 (/)</button>
+    </div>
+  </nav>
+
+  <!-- =====================================================================
+       ① 极简苹果风（minimal）
+       ===================================================================== -->
+  <section id="view-minimal" class="theme-view active">
+    <div class="min-wrap">
+      <div class="min-topbar">
+        <div class="min-title-group">
+          <h1>PineDose 每日健康</h1>
+          <p id="minSubtitle">正在同步今日服药与饮水节律</p>
+        </div>
+        <div class="min-seg" role="group" aria-label="守护模式切换">
+          <button id="minModePrivacy" class="min-seg-btn active" type="button" onclick="setGuardMode('privacy_patrol')">🛡️ 严格隐私</button>
+          <button id="minModeCompanion" class="min-seg-btn" type="button" onclick="setGuardMode('companion')">👀 全天伴随</button>
+        </div>
+      </div>
+
+      <div id="minStatusPill" class="min-status-pill">
+        <div class="min-status-left">
+          <span class="min-pulse-dot"></span>
+          <span id="minStatusText">严格隐私守护待命中，到点自动转身提醒</span>
+        </div>
+        <div id="minStatusActions" class="min-status-actions"></div>
+      </div>
+
+      <div class="min-hero-grid">
+        <!-- 左侧：高清实时画面 -->
+        <div class="min-glass-card">
+          <div class="min-card-head">
+            <h2>实时守护视窗</h2>
+            <span id="minGimbalChip" class="min-meta-tag">Pan 90.0° · Tilt 90.0°</span>
+          </div>
+          <div class="min-video-frame">
+            <span class="min-video-badge" id="minCamBadge">松果 CAM 实时画面</span>
+            <img id="minVideoImg" class="cam-stream" data-video-src="http://10.232.11.200:8091/video" alt="松果 CAM 实时画面" onload="onCamLoad(this)" onerror="onCamError(this)" />
+            <div class="min-video-fallback">
+              当前未连接松果 CAM 实时流（<code>10.232.11.200:8091</code>）<br />
+              端云数据与云台控制仍可实时同步响应
+            </div>
+          </div>
+          <div class="min-quick-row">
+            <button class="min-chip-btn" type="button" onclick="goPreset('user')">面向用户</button>
+            <button class="min-chip-btn" type="button" onclick="goPreset('privacy')">面壁休息</button>
+            <button class="min-chip-btn" type="button" onclick="voiceCheckHistory()">🔊 语音查今日记录</button>
+            <button class="min-chip-btn" type="button" onclick="reloadCurrentCam()">刷新画面</button>
+          </div>
+        </div>
+
+        <!-- 右侧：今日吃药/喝水大进度条 + 2个一键演示大按钮 -->
+        <div class="min-glass-card">
+          <div class="min-card-head">
+            <h2>今日打卡进度</h2>
+            <span id="minBlockedChip" class="min-meta-tag">拦阻护航 0 次</span>
+          </div>
+
+          <div class="min-progress-stack">
+            <div class="min-prog-block">
+              <div class="min-prog-top">
+                <span class="min-prog-title">💊 眼见为实服药</span>
+                <span id="minMedVal" class="min-prog-num">0 / 3</span>
+              </div>
+              <div class="min-prog-track"><div id="minMedFill" class="min-prog-fill med"></div></div>
+              <div class="min-prog-sub">
+                <span id="minMedHint">按时确认吞咽后自动记录</span>
+                <span id="minMedPct">0%</span>
+              </div>
+            </div>
+
+            <div class="min-prog-block">
+              <div class="min-prog-top">
+                <span class="min-prog-title">💧 主动饮水补给</span>
+                <span id="minWaterVal" class="min-prog-num">0 / 8 杯</span>
+              </div>
+              <div class="min-prog-track"><div id="minWaterFill" class="min-prog-fill water"></div></div>
+              <div class="min-prog-sub">
+                <span>每日温水目标进度</span>
+                <span id="minWaterPct">0%</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="min-demo-pair">
+            <button class="min-big-demo privacy" type="button" onclick="oneClickDemoPrivacy()">
+              <span class="t">🎬 隐私闭环演示</span>
+              <span class="d">清空记录 → 10秒吃药提醒 → 8秒自动面壁 → 12秒喝水巡检</span>
+            </button>
+            <button class="min-big-demo companion" type="button" onclick="oneClickDemoCompanion()">
+              <span class="t">🎬 伴随守护演示</span>
+              <span class="d">清空记录 → 转回正面 → 全天实时跟拍与防误服守护</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 简洁照片打卡墙 -->
+      <div class="min-glass-card">
+        <div class="min-card-head">
+          <h2>今日照片打卡墙</h2>
+          <span id="minWallCount" class="min-meta-tag">0 条留证</span>
+        </div>
+        <div id="minPhotoWall" class="min-wall-grid"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =====================================================================
+       ② 老年友好大字版（elder）
+       ===================================================================== -->
+  <section id="view-elder" class="theme-view">
+    <div class="eld-wrap">
+      <div class="eld-header">
+        <div id="eldTitle" class="eld-title">爷爷/奶奶好！健康小管家陪着您</div>
+        <div id="eldSummary" class="eld-subtitle">今天已吃药 0 次，喝水 0 杯。不用担心记混，小管家帮您盯着！</div>
+      </div>
+
+      <!-- 暖色超大状态横幅（>=24px） -->
+      <div id="eldBanner" class="eld-banner">
+        <div id="eldBannerState" class="eld-banner-state">☀️ 小管家正在安心待命</div>
+        <div id="eldBannerMsg" class="eld-banner-msg">到吃药或喝水的时间，小管家会主动转过身来提醒您。</div>
+        <div id="eldBannerOps" class="eld-banner-ops"></div>
+      </div>
+
+      <!-- 4 个超大触控按钮（高度 >= 64px） -->
+      <div class="eld-action-grid">
+        <button class="eld-big-btn voice" type="button" onclick="voiceCheckHistory()">
+          <span class="main">🔊 听今天吃了没</span>
+          <span class="sub">点一下，大声为您播报今天吃药喝水情况</span>
+        </button>
+        <button class="eld-big-btn demo" type="button" onclick="scheduleReminderIn(10, 'medicine')">
+          <span class="main">🎬 一键吃药演示</span>
+          <span class="sub">10 秒后小管家转身提醒您按时吃药</span>
+        </button>
+        <button class="eld-big-btn rest" type="button" onclick="goPreset('privacy')">
+          <span class="main">🛡️ 面壁休息</span>
+          <span class="sub">让小管家扭头朝墙休息，保护家里隐私</span>
+        </button>
+        <button class="eld-big-btn wake" type="button" onclick="goPreset('user')">
+          <span class="main">👀 叫醒它看我</span>
+          <span class="sub">让小管家转过身来，面对面陪您说话</span>
+        </button>
+      </div>
+
+      <div class="eld-mid-grid">
+        <div class="eld-card">
+          <h2>📺 小管家现在看到的画面</h2>
+          <div class="eld-cam-box">
+            <img id="eldVideoImg" class="cam-stream" data-video-src="http://10.232.11.200:8091/video" alt="小管家看到的实时画面" onload="onCamLoad(this)" onerror="onCamError(this)" />
+            <div class="eld-cam-fallback">暂时没有看到画面，小管家仍在用声音陪着您。</div>
+          </div>
+        </div>
+
+        <div class="eld-card">
+          <h2>📊 今天完成得怎么样</h2>
+          <div class="eld-stat-row">
+            <div class="eld-stat-box">
+              <div class="eld-stat-k">💊 今天吃药</div>
+              <div id="eldMedStat" class="eld-stat-v">0 / 3 次</div>
+            </div>
+            <div class="eld-stat-box water">
+              <div class="eld-stat-k">💧 今天喝水</div>
+              <div id="eldWaterStat" class="eld-stat-v">0 / 8 杯</div>
+            </div>
+          </div>
+          <button class="eld-inline-btn go" type="button" onclick="quickVerifyMedicine()" style="width:100%; margin-top:auto;">
+            ✅ 我刚吃好药了（点此确认）
+          </button>
+        </div>
+      </div>
+
+      <div class="eld-card">
+        <h2>🖼️ 今天吃药喝水的照片本</h2>
+        <div id="eldEvidenceWall" class="eld-evidence-grid"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =====================================================================
+       ③ 专业丰富路演大屏（rich）
+       ===================================================================== -->
+  <section id="view-rich" class="theme-view">
+    <div class="rich-wrap">
+      <!-- 顶部路演抬头 -->
+      <div class="rich-header">
+        <div class="rich-brand">
+          <div class="rich-badge">PD</div>
+          <div>
+            <h1>PineDose · 端云协同主动式健康督导官（火种计划 S2 路演大屏）</h1>
+            <p>AX630C 端侧 0-Token 守门 × RK3568 双轴拟人云台 × 眼见为实防呆核验 × 物理隐私面壁</p>
+          </div>
+        </div>
+        <div class="rich-status-pills">
+          <span id="richDriverPill" class="rich-pill green">检测驱动中</span>
+          <span id="richUdpPill" class="rich-pill cyan">UDP :8081 · 0 包</span>
+          <span id="richPresentPill" class="rich-pill purple">桌前检测中</span>
+          <span id="richUptimePill" class="rich-pill">运行 0s</span>
+        </div>
+      </div>
+
+      <!-- 3 大核心 KPI 卡片 -->
+      <div class="rich-kpi-grid">
+        <div class="rich-kpi glow-green">
+          <div class="rich-kpi-lbl">服药视觉打卡（眼见为实）</div>
+          <div id="richKpiMed" class="rich-kpi-val" style="color:#34d399;">0 / 3</div>
+          <div class="rich-bar-track"><div id="richMedBar" class="rich-bar-fill"></div></div>
+          <div class="rich-kpi-sub">亲眼确认拿对药瓶与吞咽后记入 SQLite</div>
+        </div>
+
+        <div class="rich-kpi">
+          <div class="rich-kpi-lbl">主动饮水打卡</div>
+          <div id="richKpiWater" class="rich-kpi-val" style="color:#38bdf8;">0 / 8 杯</div>
+          <div class="rich-bar-track"><div id="richWaterBar" class="rich-bar-fill water"></div></div>
+          <div class="rich-kpi-sub">支持面壁后定时唤醒喝水巡检闭环</div>
+        </div>
+
+        <div class="rich-kpi glow-amber">
+          <div class="rich-kpi-lbl">防错 / 防重吃拦阻战绩</div>
+          <div id="richKpiBlocked" class="rich-kpi-val" style="color:#fbbf24;">0 次</div>
+          <div id="richKpiBlockedSub" class="rich-kpi-sub">防吃错 0 次 · 防重吃 0 次</div>
+        </div>
+      </div>
+
+      <!-- 实时守护状态机横幅 -->
+      <div id="richRemBar" class="rich-rem-bar">
+        <span id="richRemText">🛡️ 严格隐私模式待命中</span>
+        <div class="rich-btn-grid" id="richRemActions"></div>
+      </div>
+
+      <!-- 双栏主体 -->
+      <div class="rich-main-grid">
+        <!-- 左栏：高清实时视频流 + SVG 双轴云台实时雷达图 -->
+        <div class="rich-col">
+          <div class="rich-card">
+            <div class="rich-card-head">
+              <div class="rich-card-title">
+                松果 CAM 高清实时视频流
+                <span id="richCamTag" class="rich-pill cyan">10.232.11.200:8091</span>
+              </div>
+              <button class="r-btn cyan" type="button" onclick="reloadCurrentCam()">重连视频流</button>
+            </div>
+            <div class="rich-video-box">
+              <span class="rich-video-hud">AX630C NPU · MJPEG LIVE</span>
+              <img id="richVideoImg" class="cam-stream" data-video-src="http://10.232.11.200:8091/video" alt="松果 CAM 实时视频流" onload="onCamLoad(this)" onerror="onCamError(this)" />
+              <div class="rich-video-fallback">
+                未检测到松果 CAM 视频流（<code>http://10.232.11.200:8091/video</code>）<br />
+                请确认推理流服务已启动，点击右上角「重连视频流」刷新
+              </div>
+            </div>
+          </div>
+
+          <div class="rich-card">
+            <div class="rich-card-head">
+              <div class="rich-card-title">
+                SVG 双轴云台实时雷达图
+                <span id="richActionTag" class="rich-pill purple">动作: idle</span>
+              </div>
+              <span id="richSlewTag" class="rich-pill">点击雷达图可直指目标角</span>
+            </div>
+            <div class="rich-radar-box">
+              <svg id="richRadarSvg" class="rich-radar-svg" viewBox="0 0 400 220" aria-label="双轴云台实时雷达图">
+                <defs>
+                  <linearGradient id="radarZoneGrad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="rgba(16,185,129,0.14)" />
+                    <stop offset="100%" stop-color="rgba(139,92,246,0.12)" />
+                  </linearGradient>
+                </defs>
+                <!-- 主工作区：Pan 9°~171° (x: 42~372) · Tilt 45°~135° (y: 182~22) -->
+                <rect x="42" y="22" width="330" height="160" rx="10" fill="url(#radarZoneGrad)" stroke="rgba(56,189,248,0.42)" stroke-width="1.3" />
+                <!-- 网格辅助线 -->
+                <line x1="207" y1="22" x2="207" y2="182" stroke="rgba(148,163,184,0.28)" stroke-dasharray="4 4" />
+                <line x1="42" y1="102" x2="372" y2="102" stroke="rgba(148,163,184,0.28)" stroke-dasharray="4 4" />
+                <circle cx="207" cy="102" r="36" fill="none" stroke="rgba(148,163,184,0.15)" stroke-dasharray="3 3" />
+                <!-- 坐标轴刻度标签 -->
+                <text x="42" y="198" fill="#64748b" font-size="10" text-anchor="middle">Pan 9°</text>
+                <text x="207" y="198" fill="#38bdf8" font-size="10" text-anchor="middle">90° (正面)</text>
+                <text x="372" y="198" fill="#a78bfa" font-size="10" text-anchor="middle">171° (面壁侧)</text>
+                <text x="34" y="28" fill="#64748b" font-size="10" text-anchor="end">135°</text>
+                <text x="34" y="106" fill="#38bdf8" font-size="10" text-anchor="end">90°</text>
+                <text x="34" y="182" fill="#64748b" font-size="10" text-anchor="end">45°</text>
+                <text x="207" y="14" fill="#94a3b8" font-size="10" text-anchor="middle">Pan 9°~171° × Tilt 45°~135° · 青绿实点=当前角 · 紫圈=目标角</text>
+                <!-- 当前角与目标角连线 -->
+                <line id="richTrackLine" x1="207" y1="102" x2="207" y2="102" stroke="#22d3ee" stroke-width="2" stroke-dasharray="4 3" />
+                <!-- 目标角 -->
+                <circle id="richTargetDot" cx="207" cy="102" r="11" fill="rgba(168,85,247,0.16)" stroke="#c084fc" stroke-width="2" stroke-dasharray="3 2" />
+                <!-- 当前角 -->
+                <circle id="richCurrentDot" cx="207" cy="102" r="7" fill="#10b981" stroke="#f8fafc" stroke-width="2" />
+              </svg>
+
+              <div class="rich-telemetry">
+                <div class="rich-tele-item">
+                  <div class="k">Pan 水平角</div>
+                  <div id="richPanVal" class="v">90.0° · 1500μs</div>
+                </div>
+                <div class="rich-tele-item">
+                  <div class="k">Tilt 俯仰角</div>
+                  <div id="richTiltVal" class="v">90.0° · 1500μs</div>
+                </div>
+                <div class="rich-tele-item">
+                  <div class="k">目标角 / 丢帧</div>
+                  <div id="richTargetVal" class="v">90°,90° · 0</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右栏：完整操控区 + 实时图文证据墙 -->
+        <div class="rich-col">
+          <div class="rich-card">
+            <div class="rich-card-head">
+              <div class="rich-card-title">路演完整操控台</div>
+              <span id="richDriverModeText" class="rich-pill">驱动待检</span>
+            </div>
+
+            <div class="rich-ctrl-section">
+              <div>
+                <div class="rich-ctrl-label" style="margin-bottom:6px;">双模式隐私守护 &amp; 一键剧场演示</div>
+                <div class="rich-btn-grid">
+                  <button id="richBtnPrivacy" class="r-btn active-mode" type="button" onclick="setGuardMode('privacy_patrol')">🛡️ 严格隐私模式</button>
+                  <button id="richBtnCompanion" class="r-btn" type="button" onclick="setGuardMode('companion')">👀 全天伴随模式</button>
+                  <button class="r-btn hero-purple" type="button" onclick="oneClickDemoPrivacy()">🎬 一键隐私闭环</button>
+                  <button class="r-btn hero-cyan" type="button" onclick="oneClickDemoCompanion()">🎬 一键伴随守护</button>
+                </div>
+              </div>
+
+              <div>
+                <div class="rich-ctrl-label" style="margin-bottom:6px;">提醒触发 &amp; 语音核验</div>
+                <div class="rich-btn-grid">
+                  <button class="r-btn emerald" type="button" onclick="scheduleReminderIn(10, 'medicine')">⏱ 10秒吃药</button>
+                  <button class="r-btn cyan" type="button" onclick="scheduleReminderIn(10, 'water')">💧 10秒喝水</button>
+                  <button class="r-btn amber" type="button" onclick="triggerReminderNow(false)">🔍 无人寻人</button>
+                  <button class="r-btn" type="button" onclick="dismissReminderNow()">暂停提醒</button>
+                  <button class="r-btn purple" type="button" onclick="voiceCheckHistory()">🔊 语音查今日记录</button>
+                </div>
+              </div>
+
+              <div>
+                <div class="rich-ctrl-label" style="margin-bottom:6px;">双轴拟人云台 &amp; 黑匣子运维</div>
+                <div class="rich-btn-grid">
+                  <button class="r-btn purple" type="button" onclick="goPreset('privacy')">面壁</button>
+                  <button class="r-btn cyan" type="button" onclick="goPreset('user')">正面</button>
+                  <button class="r-btn emerald" type="button" onclick="doEmotion('nod')">点头</button>
+                  <button class="r-btn amber" type="button" onclick="doEmotion('shake')">摇头</button>
+                  <button class="r-btn" type="button" onclick="releaseGimbal()">卸力</button>
+                  <button class="r-btn amber" type="button" onclick="dumpBlackbox()">📼 导出近2分钟黑匣子</button>
+                  <button class="r-btn danger" type="button" onclick="resetTodayLogs()">清空今日记录</button>
+                </div>
+              </div>
+
+              <div>
+                <div class="rich-ctrl-label" style="margin-bottom:6px;">今日计划快捷演练（眼见为实 / 模拟拿错）</div>
+                <div id="richPlanStrip" class="rich-plan-strip"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="rich-card">
+            <div class="rich-card-head">
+              <div class="rich-card-title">实时图文证据墙（点击照片放大查看）</div>
+              <span id="richEvidenceCount" class="rich-pill cyan">0 条证据</span>
+            </div>
+            <div id="richEvidenceWall" class="rich-evidence-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 全局 Toast -->
+  <div id="toast" class="toast"></div>
+
+  <!-- 全局图片点击放大 Lightbox -->
+  <div id="lightbox" class="lightbox" onclick="if (event.target === this) closeLightbox();">
+    <div class="lightbox-card">
+      <div class="lightbox-head">
+        <span id="lightboxTitle" class="lightbox-title">视觉证据大图</span>
+        <button class="lightbox-close" type="button" onclick="closeLightbox()">关闭 (Esc)</button>
+      </div>
+      <img id="lightboxImg" class="lightbox-img" src="" alt="视觉证据放大图" />
+      <div id="lightboxCaption" class="lightbox-caption"></div>
+    </div>
+  </div>
+
+  <script>
+    const STREAM_URL = "http://10.232.11.200:8091/video";
+    const BLANK_IMG = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    const RELAY_BASE = "http://127.0.0.1:18081";
+
+    let activeTheme = "minimal";
+    let latestState = null;
+    let pollTimer = null;
+    let pollInFlight = false;
+    let isNavigatingOut = false;
+    let lastVoiceSeq = -1;
+    let lastDoseFingerprint = "";
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function clamp(val, min, max) {
+      return Math.max(min, Math.min(max, Number(val)));
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), 2800);
+    }
+
+    /* =====================================================================
+       视频流连接管理：任何时刻仅允许当前激活皮肤加载 1 路 MJPEG 长连接
+       ===================================================================== */
+    function releaseAllVideos() {
+      document.querySelectorAll("img.cam-stream").forEach((img) => {
+        img.removeAttribute("data-stream-active");
+        img.src = BLANK_IMG;
+      });
+    }
+
+    function syncActiveVideo(forceReload = false) {
+      if (isNavigatingOut) return;
+      const targetId =
+        activeTheme === "minimal" ? "minVideoImg" :
+        activeTheme === "elder" ? "eldVideoImg" : "richVideoImg";
+
+      document.querySelectorAll("img.cam-stream").forEach((img) => {
+        if (img.id === targetId) {
+          const fallback = img.nextElementSibling;
+          if (forceReload || img.getAttribute("data-stream-active") !== "1") {
+            img.style.display = "block";
+            if (fallback) fallback.style.display = "none";
+            img.setAttribute("data-stream-active", "1");
+            img.src = forceReload ? `${STREAM_URL}?t=${Date.now()}` : STREAM_URL;
+          }
+        } else {
+          if (img.getAttribute("data-stream-active") === "1" || img.getAttribute("src") !== BLANK_IMG) {
+            img.removeAttribute("data-stream-active");
+            img.src = BLANK_IMG;
+          }
+        }
+      });
+    }
+
+    function onCamLoad(img) {
+      if (img.getAttribute("data-stream-active") !== "1") return;
+      img.style.display = "block";
+      if (img.nextElementSibling) img.nextElementSibling.style.display = "none";
+    }
+
+    function onCamError(img) {
+      // 只有当前激活的视频流报错才切换占位提示，忽略置空 BLANK_IMG 时触发的回调
+      if (img.getAttribute("data-stream-active") !== "1") return;
+      if ((img.getAttribute("src") || "").startsWith("data:")) return;
+      img.style.display = "none";
+      if (img.nextElementSibling) img.nextElementSibling.style.display = "block";
+    }
+
+    function reloadCurrentCam() {
+      syncActiveVideo(true);
+      showToast("正在重新连接松果 CAM 实时视频流...");
+    }
+
+    function setTheme(name) {
+      if (!["minimal", "elder", "rich"].includes(name)) name = "minimal";
+      activeTheme = name;
+      // 先释放全部 MJPEG 连接，避免切换瞬间双路并发阻塞
+      releaseAllVideos();
+      document.body.className = "mode-" + name;
+      ["minimal", "elder", "rich"].forEach((k) => {
+        document.getElementById("view-" + k).classList.toggle("active", k === name);
+        document.getElementById("sw-" + k).classList.toggle("active", k === name);
+      });
+      syncActiveVideo(false);
+      try { localStorage.setItem("pinedose_preview_theme", name); } catch (_) {}
+    }
+
+    function navigateToIndex() {
+      isNavigatingOut = true;
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      releaseAllVideos();
+      window.location.href = "/";
+    }
+
+    /* =====================================================================
+       图片放大弹窗 (Lightbox)
+       ===================================================================== */
+    function openLightbox(url, title, caption) {
+      if (!url) return;
+      document.getElementById("lightboxTitle").textContent = title || "视觉证据大图";
+      document.getElementById("lightboxImg").src = url;
+      document.getElementById("lightboxCaption").textContent = caption || "";
+      document.getElementById("lightbox").classList.add("open");
+    }
+
+    function closeLightbox() {
+      document.getElementById("lightbox").classList.remove("open");
+      document.getElementById("lightboxImg").src = BLANK_IMG;
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeLightbox();
+    });
+
+    /* =====================================================================
+       后端 API 对接与语音播报
+       ===================================================================== */
+    async function speakText(text) {
+      const clean = String(text || "").trim();
+      if (!clean) return;
+      try {
+        await fetch(`${RELAY_BASE}/api/speak`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: clean }),
+        });
+      } catch (_) {}
+      // 音色统一：不回退到浏览器 speechSynthesis（那是另一种电脑合成女声）
+    }
+
+    async function postJson(url, body) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {}),
+      });
+      const data = await res.json();
+      if (!res.ok && !data.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    async function setGuardMode(mode) {
+      try {
+        const d = await postJson("/api/reminder/mode", {
+          guard_mode: mode,
+          auto_privacy_delay_sec: 8,
+        });
+        showToast(d.message || "守护模式已切换");
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("模式切换失败：" + err.message);
+      }
+    }
+
+    async function oneClickDemoPrivacy() {
+      try {
+        showToast("🎬 启动隐私闭环演示：清空记录 → 10秒吃药 → 8秒面壁 → 12秒喝水巡检");
+        await postJson("/api/dose/reset", {});
+        await postJson("/api/reminder/mode", { guard_mode: "privacy_patrol", auto_privacy_delay_sec: 8 });
+        await postJson("/api/reminder/schedule_in", {
+          seconds: 10,
+          category: "medicine",
+          chain_water_after_privacy_sec: 12,
+        });
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("启动隐私闭环演示失败：" + err.message);
+      }
+    }
+
+    async function oneClickDemoCompanion() {
+      try {
+        showToast("🎬 启动伴随守护演示：清空记录 → 切换全天伴随并转向正面");
+        await postJson("/api/dose/reset", {});
+        await postJson("/api/reminder/mode", { guard_mode: "companion" });
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("启动伴随守护演示失败：" + err.message);
+      }
+    }
+
+    async function scheduleReminderIn(seconds, category) {
+      try {
+        const d = await postJson("/api/reminder/schedule_in", { seconds, category });
+        showToast(d.message || `已设定 ${seconds} 秒后提醒`);
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("定时提醒设定失败：" + err.message);
+      }
+    }
+
+    async function triggerReminderNow(personPresent) {
+      try {
+        const d = await postJson("/api/reminder/trigger", { person_present: personPresent });
+        showToast(d.message || "已触发提醒");
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("触发提醒失败：" + err.message);
+      }
+    }
+
+    async function dismissReminderNow() {
+      try {
+        const d = await postJson("/api/reminder/dismiss", {});
+        showToast(d.message || "本次提醒已暂停");
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("暂停提醒失败：" + err.message);
+      }
+    }
+
+    async function notifyPersonFound() {
+      try {
+        const d = await postJson("/api/reminder/person_found", {});
+        showToast(d.message || "已识别到人在桌前");
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("操作失败：" + err.message);
+      }
+    }
+
+    async function goPreset(preset) {
+      try {
+        await postJson("/api/gimbal/preset", { preset });
+        const msgMap = {
+          user: "已转向正面看着您",
+          privacy: "已进入物理面壁休息状态",
+        };
+        const msg = msgMap[preset] || "云台工位切换完成";
+        showToast(msg);
+        speakText(msg);
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("云台控制失败：" + err.message);
+      }
+    }
+
+    async function doEmotion(gesture) {
+      try {
+        await postJson("/api/gimbal/emotion", { gesture });
+        const msg = gesture === "nod" ? "已点头表扬完成" : "已摇头拦阻提醒";
+        showToast(msg);
+        speakText(msg);
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("拟人动作失败：" + err.message);
+      }
+    }
+
+    async function releaseGimbal() {
+      try {
+        await postJson("/api/gimbal/release", {});
+        showToast("云台已卸力释放力矩");
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("卸力失败：" + err.message);
+      }
+    }
+
+    async function voiceCheckHistory() {
+      try {
+        const d = await postJson("/api/tools/check_history", {});
+        const msg = d.message || "今日暂无记录";
+        showToast(msg);
+        await speakText(msg);
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("语音查询今日记录失败：" + err.message);
+      }
+    }
+
+    async function dumpBlackbox() {
+      showToast("正在导出近 2 分钟黑匣子数据...");
+      try {
+        const d = await postJson(`${RELAY_BASE}/api/blackbox/dump`, { reason: "themes-dump" });
+        showToast(`黑匣子导出成功：${d.frame_count || 0} 帧 · ${d.dump_dir || "已完成"}`);
+      } catch (_) {
+        showToast("无法连接本地黑匣子服务 (127.0.0.1:18081)");
+      }
+    }
+
+    async function resetTodayLogs() {
+      try {
+        await postJson("/api/dose/reset", {});
+        showToast("已清空今日服药与饮水记录");
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("清空记录失败：" + err.message);
+      }
+    }
+
+    async function verifyDose(planName, mismatch) {
+      try {
+        const d = await postJson("/api/dose/verify", {
+          plan_name: planName,
+          bottle_mismatch: Boolean(mismatch),
+          swallowed: !mismatch,
+          observed_bottle: mismatch ? "疑似拿错其他药瓶" : planName,
+        });
+        const msg = d.message || (mismatch ? "已拦阻拿错药瓶" : "核验打卡成功");
+        showToast(msg);
+        speakText(msg);
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("核验失败：" + err.message);
+      }
+    }
+
+    async function logWaterCup() {
+      try {
+        const d = await postJson("/api/dose/water", { cups: 1 });
+        showToast(d.message || "已记录喝水 1 杯");
+        speakText("喝水打卡成功，补充水分很棒！");
+        fetchStatusOnce();
+      } catch (err) {
+        showToast("喝水打卡失败：" + err.message);
+      }
+    }
+
+    function quickVerifyMedicine() {
+      const plans = (latestState && latestState.dose && latestState.dose.plans) || [];
+      const medPlans = plans.filter((p) => p.category !== "water");
+      const target = medPlans.find((p) => !p.completed) || medPlans[0];
+      if (!target) {
+        showToast("今天没有待吃药计划啦");
+        return;
+      }
+      verifyDose(target.name, false);
+    }
+
+    /* =====================================================================
+       Rich 雷达图点击交互 (Pan 9°~171°, Tilt 45°~135°)
+       ===================================================================== */
+    function degToRadar(pan, tilt) {
+      const p = clamp(pan, 9, 171);
+      const t = clamp(tilt, 45, 135);
+      return {
+        x: 42 + ((p - 9) / 162) * 330,
+        y: 182 - ((t - 45) / 90) * 160,
+      };
+    }
+
+    document.getElementById("richRadarSvg").addEventListener("click", async (e) => {
+      const svg = e.currentTarget;
+      const rect = svg.getBoundingClientRect();
+      const sx = ((e.clientX - rect.left) / rect.width) * 400;
+      const sy = ((e.clientY - rect.top) / rect.height) * 220;
+      const pan = Math.round(clamp(9 + ((sx - 42) / 330) * 162, 9, 171));
+      const tilt = Math.round(clamp(45 + ((182 - sy) / 160) * 90, 45, 135));
+      try {
+        await postJson("/api/gimbal/target", { pan, tilt, source: "themes-radar" });
+        showToast(`云台目标已指向 Pan ${pan}° · Tilt ${tilt}°`);
+      } catch (_) {}
+    });
+
+    /* =====================================================================
+       统一渲染三套界面状态
+       ===================================================================== */
+    function statusMeta(status) {
+      if (status === "verified") return { label: "✅ 已核验", cls: "ok", eldTitle: "✅ 已吃好留证" };
+      if (status === "wrong_bottle_blocked") return { label: "🚫 拦阻拿错药", cls: "blocked", eldTitle: "🚫 拿错药瓶拦住啦" };
+      return { label: "🛡️ 拦阻重吃", cls: "blocked", eldTitle: "🛡️ 吃过啦别重复吃" };
+    }
+
+    function renderEvidenceSections(dose) {
+      const logs = dose.logs || [];
+      const plans = dose.plans || [];
+
+      // 1. 极简苹果风 · 简洁照片打卡墙
+      document.getElementById("minWallCount").textContent = `${logs.length} 条留证`;
+      const minWall = document.getElementById("minPhotoWall");
+      if (logs.length === 0) {
+        minWall.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:34px 12px; color:#6e6e73; font-size:14px;">今日暂无核验记录，点击上方「隐私闭环演示」或「伴随守护演示」即可生成实时留证。</div>`;
+      } else {
+        minWall.innerHTML = logs.slice(0, 12).map((l) => {
+          const meta = statusMeta(l.status);
+          const timeStr = (l.created_at || "").slice(11, 19);
+          const thumb = l.image_url
+            ? `<img class="min-photo-thumb" src="${escapeHtml(l.image_url)}" alt="${escapeHtml(l.plan_name)}" onclick="openLightbox('${escapeHtml(l.image_url)}','${escapeHtml(l.plan_name)} · ${escapeHtml(timeStr)}','${escapeHtml(l.vlm_verdict)}')" />`
+            : `<div class="min-photo-placeholder ${meta.cls}">${l.status === "verified" ? (l.category === "water" ? "💧" : "💊") : "🛡️"}</div>`;
+          return `
+            <div class="min-photo-card">
+              ${thumb}
+              <div class="min-photo-body">
+                <div class="min-photo-top">
+                  <span class="min-photo-name">${escapeHtml(l.plan_name)}</span>
+                  <span class="min-photo-time">${escapeHtml(timeStr)}</span>
+                </div>
+                <div style="font-size:12px; font-weight:700; color:${l.status === "verified" ? "#059669" : "#dc2626"};">${meta.label}</div>
+                <div class="min-photo-desc">${escapeHtml(l.vlm_verdict)}</div>
+              </div>
+            </div>`;
+        }).join("");
+      }
+
+      // 2. 老年友好大字版 · 超大图文证据卡片
+      const eldWall = document.getElementById("eldEvidenceWall");
+      if (logs.length === 0) {
+        eldWall.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:32px 16px; font-size:24px; font-weight:700; color:#78716c;">今天还没有照片记录，按时吃药喝水后会自动帮您存好。</div>`;
+      } else {
+        eldWall.innerHTML = logs.slice(0, 8).map((l) => {
+          const meta = statusMeta(l.status);
+          const timeStr = (l.created_at || "").slice(11, 16);
+          const isOk = l.status === "verified";
+          const imgHtml = l.image_url
+            ? `<img class="eld-ev-img" src="${escapeHtml(l.image_url)}" alt="${escapeHtml(l.plan_name)}" onclick="openLightbox('${escapeHtml(l.image_url)}','${escapeHtml(l.plan_name)}','${escapeHtml(l.vlm_verdict)}')" />`
+            : `<div class="eld-ev-noimg">${isOk ? (l.category === "water" ? "💧" : "💊") : "⚠️"}</div>`;
+          return `
+            <div class="eld-ev-card ${isOk ? "" : "blocked"}">
+              ${imgHtml}
+              <div class="eld-ev-body">
+                <div class="eld-ev-title">${meta.eldTitle}</div>
+                <div class="eld-ev-time">时间：${escapeHtml(timeStr)} ｜ ${escapeHtml(l.plan_name)}</div>
+                <div class="eld-ev-desc">${escapeHtml(l.vlm_verdict)}</div>
+              </div>
+            </div>`;
+        }).join("");
+      }
+
+      // 3. 路演大屏 · 快捷计划演练与图文证据墙
+      document.getElementById("richPlanStrip").innerHTML = plans.map((p) => {
+        const isWater = p.category === "water";
+        const safeName = escapeHtml(p.name);
+        return `
+          <div class="rich-plan-chip">
+            <div class="top">
+              <span>${isWater ? "💧" : "💊"} ${safeName}</span>
+              <span style="color:${p.completed ? "#34d399" : "#38bdf8"};">${p.today_done}/${p.daily_target}</span>
+            </div>
+            <div class="rich-btn-grid">
+              ${isWater
+                ? `<button class="r-btn cyan" style="flex:1; padding:5px 8px;" type="button" onclick="logWaterCup()">+1杯喝水打卡</button>`
+                : `<button class="r-btn emerald" style="flex:1; padding:5px 8px;" type="button" onclick="verifyDose('${safeName}', false)">核验打卡</button>
+                   <button class="r-btn danger" style="padding:5px 8px;" type="button" onclick="verifyDose('${safeName}', true)">测拿错</button>`}
+            </div>
+          </div>`;
+      }).join("");
+
+      document.getElementById("richEvidenceCount").textContent = `${logs.length} 条证据`;
+      const richWall = document.getElementById("richEvidenceWall");
+      if (logs.length === 0) {
+        richWall.innerHTML = `<div style="grid-column:1/-1; text-align:center; padding:28px 12px; color:#64748b; font-size:13px;">暂无视觉证据，点击上方控制区任意演示或核验按钮即可实时入库展示。</div>`;
+      } else {
+        richWall.innerHTML = logs.slice(0, 12).map((l) => {
+          const meta = statusMeta(l.status);
+          const timeStr = (l.created_at || "").slice(11, 19);
+          const isOk = l.status === "verified";
+          const imgHtml = l.image_url
+            ? `<img class="rich-ev-img" src="${escapeHtml(l.image_url)}" alt="${escapeHtml(l.plan_name)}" onclick="openLightbox('${escapeHtml(l.image_url)}','${escapeHtml(l.plan_name)} · ${escapeHtml(timeStr)}','${escapeHtml(l.vlm_verdict)}')" />`
+            : "";
+          return `
+            <div class="rich-ev-card ${isOk ? "" : "blocked"}">
+              ${imgHtml}
+              <div class="rich-ev-body">
+                <div class="rich-ev-top">
+                  <span style="color:${isOk ? "#34d399" : "#fca5a5"};">${meta.label} · ${escapeHtml(l.plan_name)}</span>
+                  <span class="rich-ev-time">${escapeHtml(timeStr)}</span>
+                </div>
+                <div class="rich-ev-verdict">${escapeHtml(l.vlm_verdict)}</div>
+              </div>
+            </div>`;
+        }).join("");
+      }
+    }
+
+    function renderAll(data) {
+      latestState = data;
+      const g = data.gimbal || {};
+      const stats = data.stats || {};
+      const dose = data.dose || {};
+      const rem = data.reminder || { state: "idle", guard_mode: "privacy_patrol" };
+      const udp = data.udp || {};
+
+      // 监听新提醒语音序号
+      if (typeof rem.voice_seq === "number" && rem.voice_seq > 0) {
+        if (lastVoiceSeq === -1) {
+          lastVoiceSeq = rem.voice_seq;
+        } else if (rem.voice_seq !== lastVoiceSeq) {
+          lastVoiceSeq = rem.voice_seq;
+          if (rem.message) {
+            showToast(rem.message);
+          }
+        }
+      }
+
+      const mode = rem.guard_mode || "privacy_patrol";
+      const isPrivacy = mode === "privacy_patrol";
+      const medDone = dose.med_done || 0;
+      const medTarget = Math.max(1, dose.med_target || 3);
+      const waterDone = dose.water_done || 0;
+      const waterTarget = Math.max(1, dose.water_target || 8);
+      const medPct = Math.min(100, Math.round((medDone / medTarget) * 100));
+      const waterPct = Math.min(100, Math.round((waterDone / waterTarget) * 100));
+      const wrongBlocked = dose.wrong_bottle_blocked || 0;
+      const dupBlocked = dose.duplicate_blocked || 0;
+      const totalBlocked = wrongBlocked + dupBlocked;
+      const pan = Number(g.pan ?? 90);
+      const tilt = Number(g.tilt ?? 90);
+      const targetPan = Number(g.target_pan ?? pan);
+      const targetTilt = Number(g.target_tilt ?? tilt);
+      const isResting = !g.pan_enabled && !g.udp_tracking_enabled && Math.abs(pan - 90) > 35;
+
+      // 顶部栏状态芯片
+      document.getElementById("globalLiveMeta").textContent =
+        `${g.driver_mode === "pwm" ? "真机PWM" : "仿真"} · ${isPrivacy ? "严格隐私" : "全天伴随"} · ${rem.person_present ? "桌前有人" : "桌前无人"}`;
+
+      // ======================== ① 极简苹果风 ========================
+      document.getElementById("minModePrivacy").classList.toggle("active", isPrivacy);
+      document.getElementById("minModeCompanion").classList.toggle("active", !isPrivacy);
+      document.getElementById("minSubtitle").textContent =
+        `${dose.date || "今日"} · ${rem.person_present ? "检测到人在桌前" : "当前桌前无人"}`;
+      document.getElementById("minGimbalChip").textContent = `Pan ${pan.toFixed(1)}° · Tilt ${tilt.toFixed(1)}°`;
+      document.getElementById("minCamBadge").textContent = g.patrolling ? "松果 CAM · 主动巡视中" : (isResting ? "松果 CAM · 物理面壁休息中" : "松果 CAM · 实时画面");
+      document.getElementById("minBlockedChip").textContent = `防错/重吃拦阻 ${totalBlocked} 次`;
+
+      document.getElementById("minMedVal").textContent = `${medDone} / ${medTarget}`;
+      document.getElementById("minMedFill").style.width = `${medPct}%`;
+      document.getElementById("minMedPct").textContent = `${medPct}%`;
+      document.getElementById("minMedHint").textContent = medDone >= medTarget ? "今日服药计划已全部达成" : `还差 ${Math.max(0, medTarget - medDone)} 次未完成`;
+
+      document.getElementById("minWaterVal").textContent = `${waterDone} / ${waterTarget} 杯`;
+      document.getElementById("minWaterFill").style.width = `${waterPct}%`;
+      document.getElementById("minWaterPct").textContent = `${waterPct}%`;
+
+      const minPill = document.getElementById("minStatusPill");
+      const minText = document.getElementById("minStatusText");
+      const minOps = document.getElementById("minStatusActions");
+      if (rem.state === "searching") {
+        minPill.className = "min-status-pill searching";
+        minText.textContent = `正在主动寻人（${rem.plan_name || "按时提醒"}）：${rem.message || "左右巡视找人中..."}`;
+        minOps.innerHTML = `
+          <button class="min-chip-btn primary" type="button" onclick="notifyPersonFound()">模拟扫到人</button>
+          <button class="min-chip-btn" type="button" onclick="dismissReminderNow()">暂停提醒</button>`;
+      } else if (rem.state === "waiting_intake") {
+        minPill.className = "min-status-pill waiting";
+        minText.textContent = `${rem.category === "water" ? "💧 该喝水了" : "💊 该吃药了"}（${rem.plan_name || ""}）：${rem.message || ""}`;
+        const safePlan = escapeHtml(rem.plan_name || "");
+        minOps.innerHTML = rem.category === "water"
+          ? `<button class="min-chip-btn primary" type="button" onclick="logWaterCup()">确认喝水 +1 杯</button>
+             <button class="min-chip-btn" type="button" onclick="dismissReminderNow()">稍后再说</button>`
+          : `<button class="min-chip-btn primary" type="button" onclick="verifyDose('${safePlan}', false)">眼见为实打卡</button>
+             <button class="min-chip-btn warn" type="button" onclick="verifyDose('${safePlan}', true)">模拟拿错药</button>
+             <button class="min-chip-btn" type="button" onclick="dismissReminderNow()">稍后再说</button>`;
+      } else if (isPrivacy && rem.auto_privacy_sec > 0) {
+        minPill.className = "min-status-pill waiting";
+        minText.textContent = `打卡完成，${rem.auto_privacy_sec} 秒后自动扭头物理面壁休息`;
+        minOps.innerHTML = `<button class="min-chip-btn" type="button" onclick="scheduleReminderIn(10, 'medicine')">10秒吃药提醒</button>`;
+      } else {
+        minPill.className = "min-status-pill";
+        minText.textContent = isResting
+          ? "已进入物理面壁休息，保护居家隐私"
+          : (isPrivacy ? "严格隐私守护待命中：吃药/喝水到点自动转身" : "全天伴随守护中：实时关注饮水与用药安全");
+        minOps.innerHTML = `
+          <button class="min-chip-btn" type="button" onclick="scheduleReminderIn(10, 'medicine')">⏱ 10秒吃药</button>
+          <button class="min-chip-btn" type="button" onclick="scheduleReminderIn(10, 'water')">💧 10秒喝水</button>`;
+      }
+
+      // ======================== ② 老年友好大字版 ========================
+      const hr = new Date().getHours();
+      const greet = hr < 11 ? "早上好" : hr < 14 ? "中午好" : hr < 18 ? "下午好" : "晚上好";
+      const remainMed = Math.max(0, medTarget - medDone);
+      document.getElementById("eldTitle").textContent = `${greet}！健康小管家一直陪着您`;
+      document.getElementById("eldSummary").textContent = remainMed === 0
+        ? `今天的 ${medTarget} 次药已经全部吃好啦，还喝了 ${waterDone} 杯水，真棒！`
+        : `今天已吃药 ${medDone} 次，还剩 ${remainMed} 次；已喝水 ${waterDone} 杯。不用怕忘，小管家帮您记着！`;
+
+      document.getElementById("eldMedStat").textContent = `${medDone} / ${medTarget} 次`;
+      document.getElementById("eldWaterStat").textContent = `${waterDone} / ${waterTarget} 杯`;
+
+      const eldBanner = document.getElementById("eldBanner");
+      const eldState = document.getElementById("eldBannerState");
+      const eldMsg = document.getElementById("eldBannerMsg");
+      const eldOps = document.getElementById("eldBannerOps");
+
+      if (rem.state === "searching") {
+        eldBanner.className = "eld-banner searching";
+        eldState.textContent = "🔍 正在找您！听到声音请看过来";
+        eldMsg.textContent = rem.message || "小管家正在左右转动找您呢，到吃药喝水时间啦！";
+        eldOps.innerHTML = `
+          <button class="eld-inline-btn go" type="button" onclick="notifyPersonFound()">👀 我在这里（停下来看我）</button>
+          <button class="eld-inline-btn" type="button" onclick="dismissReminderNow()">先不用提醒</button>`;
+      } else if (rem.state === "waiting_intake") {
+        if (rem.category === "water") {
+          eldBanner.className = "eld-banner waiting-water";
+          eldState.textContent = "💧 该喝水了！喝口温水润润嗓子";
+          eldMsg.textContent = rem.message || "端起您的水杯喝一口水吧，喝完小管家帮您记下来。";
+          eldOps.innerHTML = `
+            <button class="eld-inline-btn go" type="button" onclick="logWaterCup()">✅ 我喝好水了</button>
+            <button class="eld-inline-btn" type="button" onclick="dismissReminderNow()">等会再喝</button>`;
+        } else {
+          eldBanner.className = "eld-banner waiting-med";
+          eldState.textContent = `💊 该吃药了！请拿「${rem.plan_name || "常用药"}」`;
+          eldMsg.textContent = `请认准：${rem.bottle_hint || "对应药瓶"}，用温水吃下后再点确认。`;
+          const safeName = escapeHtml(rem.plan_name || "");
+          eldOps.innerHTML = `
+            <button class="eld-inline-btn go" type="button" onclick="verifyDose('${safeName}', false)">✅ 我吃好药了</button>
+            <button class="eld-inline-btn" type="button" onclick="dismissReminderNow()">稍等一下</button>`;
+        }
+      } else if (isResting || (isPrivacy && rem.auto_privacy_sec > 0)) {
+        eldBanner.className = "eld-banner privacy";
+        eldState.textContent = isResting ? "🛡️ 已面壁休息，放心不偷看" : `🛡️ 吃好啦！${rem.auto_privacy_sec} 秒后自动面壁休息`;
+        eldMsg.textContent = "到下次吃药或喝水时间，小管家会自动转过身来叫您！";
+        eldOps.innerHTML = `<button class="eld-inline-btn" type="button" onclick="goPreset('user')">👀 现在叫醒它看我</button>`;
+      } else {
+        eldBanner.className = "eld-banner";
+        eldState.textContent = rem.person_present ? "☀️ 小管家正看着您，随时为您服务" : "☀️ 小管家正在桌前安安静静等您";
+        eldMsg.textContent = "忘记今天吃没吃药时，点下面橙色的「听今天吃了没」就可以啦！";
+        eldOps.innerHTML = "";
+      }
+
+      // ======================== ③ 专业丰富路演大屏 ========================
+      const drvPill = document.getElementById("richDriverPill");
+      drvPill.textContent = g.driver_mode === "pwm" ? "RK3568 硬件 PWM" : "MOCK 仿真模式";
+      drvPill.className = g.driver_mode === "pwm" ? "rich-pill green" : "rich-pill";
+      document.getElementById("richDriverModeText").textContent = g.enabled ? "舵机使能中" : "已卸力休眠";
+
+      document.getElementById("richUdpPill").textContent = `UDP :${udp.port || 8081} · ${udp.packets_ok || 0} 包`;
+      document.getElementById("richPresentPill").textContent = rem.person_present ? "桌前检测：有人" : "桌前检测：无人";
+      document.getElementById("richUptimePill").textContent = `运行 ${Math.floor(data.uptime_sec || 0)}s`;
+
+      document.getElementById("richKpiMed").textContent = `${medDone} / ${medTarget}`;
+      document.getElementById("richMedBar").style.width = `${medPct}%`;
+      document.getElementById("richKpiWater").textContent = `${waterDone} / ${waterTarget} 杯`;
+      document.getElementById("richWaterBar").style.width = `${waterPct}%`;
+      document.getElementById("richKpiBlocked").textContent = `${totalBlocked} 次`;
+      document.getElementById("richKpiBlockedSub").textContent = `防吃错 ${wrongBlocked} 次 · 防重吃 ${dupBlocked} 次`;
+
+      document.getElementById("richBtnPrivacy").classList.toggle("active-mode", isPrivacy);
+      document.getElementById("richBtnCompanion").classList.toggle("active-mode", !isPrivacy);
+
+      const richRemBar = document.getElementById("richRemBar");
+      const richRemText = document.getElementById("richRemText");
+      const richRemOps = document.getElementById("richRemActions");
+      if (rem.state === "searching") {
+        richRemBar.className = "rich-rem-bar searching";
+        richRemText.textContent = `🔍 无人寻人呼叫中（${rem.plan_name || ""}）：${rem.message || "左右巡视找人..."}`;
+        richRemOps.innerHTML = `<button class="r-btn emerald" type="button" onclick="notifyPersonFound()">模拟扫到人</button>`;
+      } else if (rem.state === "waiting_intake") {
+        richRemBar.className = "rich-rem-bar waiting";
+        richRemText.textContent = `${rem.category === "water" ? "💧 等待喝水核验" : "💊 等待服药核验"}（${rem.plan_name || ""} · ${rem.bottle_hint || ""}）`;
+        const safeP = escapeHtml(rem.plan_name || "");
+        richRemOps.innerHTML = rem.category === "water"
+          ? `<button class="r-btn cyan" type="button" onclick="logWaterCup()">+1杯喝水打卡</button>`
+          : `<button class="r-btn emerald" type="button" onclick="verifyDose('${safeP}', false)">核验通过</button>
+             <button class="r-btn danger" type="button" onclick="verifyDose('${safeP}', true)">模拟拿错药</button>`;
+      } else if (isPrivacy && rem.auto_privacy_sec > 0) {
+        richRemBar.className = "rich-rem-bar waiting";
+        richRemText.textContent = `🛡️ 严格隐私模式：打卡已完成，将在 ${rem.auto_privacy_sec} 秒后自动物理面壁...`;
+        richRemOps.innerHTML = "";
+      } else {
+        richRemBar.className = "rich-rem-bar";
+        richRemText.textContent = `${isPrivacy ? "🛡️ 严格隐私模式" : "👀 全天伴随模式"} · ${rem.message || "状态机就绪，可随时一键演练"}`;
+        richRemOps.innerHTML = "";
+      }
+
+      // 雷达图更新（当前角 + 目标角 + 连线）
+      const curPt = degToRadar(pan, tilt);
+      const tgtPt = degToRadar(targetPan, targetTilt);
+      document.getElementById("richCurrentDot").setAttribute("cx", curPt.x.toFixed(1));
+      document.getElementById("richCurrentDot").setAttribute("cy", curPt.y.toFixed(1));
+      document.getElementById("richTargetDot").setAttribute("cx", tgtPt.x.toFixed(1));
+      document.getElementById("richTargetDot").setAttribute("cy", tgtPt.y.toFixed(1));
+      const tLine = document.getElementById("richTrackLine");
+      tLine.setAttribute("x1", curPt.x.toFixed(1));
+      tLine.setAttribute("y1", curPt.y.toFixed(1));
+      tLine.setAttribute("x2", tgtPt.x.toFixed(1));
+      tLine.setAttribute("y2", tgtPt.y.toFixed(1));
+
+      document.getElementById("richPanVal").textContent = `${pan.toFixed(1)}° · ${g.pan_us ?? 1500}μs`;
+      document.getElementById("richTiltVal").textContent = `${tilt.toFixed(1)}° · ${g.tilt_us ?? 1500}μs`;
+      document.getElementById("richTargetVal").textContent = `${targetPan.toFixed(0)}°,${targetTilt.toFixed(0)}° · ${g.dropped_frames ?? 0}帧`;
+      document.getElementById("richActionTag").textContent = `动作: ${g.current_action || g.last_source || "idle"}`;
+
+      // 计划与证据墙仅在 dose 发生变化时重绘，避免视频与图片闪烁
+      const doseFingerprint = JSON.stringify(dose);
+      if (doseFingerprint !== lastDoseFingerprint) {
+        lastDoseFingerprint = doseFingerprint;
+        renderEvidenceSections(dose);
+      }
+    }
+
+    async function fetchStatusOnce() {
+      if (isNavigatingOut || pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const res = await fetch("/api/status", { cache: "no-store" });
+        if (res.ok && !isNavigatingOut) {
+          const data = await res.json();
+          if (data && data.ok) renderAll(data);
+        }
+      } catch (_) {
+        // 离线或后端重启时保持界面可用，等待下次轮询恢复
+      } finally {
+        pollInFlight = false;
+      }
+    }
+
+    function scheduleNextPoll() {
+      if (isNavigatingOut) return;
+      pollTimer = setTimeout(async () => {
+        await fetchStatusOnce();
+        scheduleNextPoll();
+      }, 400);
+    }
+
+    // 支持 URL ?theme=minimal|elder|rich 或读取 localStorage 记忆
+    const urlTheme = new URLSearchParams(window.location.search).get("theme");
+    const savedTheme = localStorage.getItem("pinedose_preview_theme");
+    const initialTheme = ["minimal", "elder", "rich"].includes(urlTheme)
+      ? urlTheme
+      : (["minimal", "elder", "rich"].includes(savedTheme) ? savedTheme : "minimal");
+
+    setTheme(initialTheme);
+    fetchStatusOnce();
+    scheduleNextPoll();
+
+    window.addEventListener("beforeunload", () => {
+      isNavigatingOut = true;
+      if (pollTimer) clearTimeout(pollTimer);
+      releaseAllVideos();
+    });
+    window.addEventListener("pagehide", () => {
+      isNavigatingOut = true;
+      if (pollTimer) clearTimeout(pollTimer);
+      releaseAllVideos();
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PineDose · 「眼见为实」主动式服药与微健康督导官</title>
+  <style>
+    :root {
+      --bg: #080d1a;
+      --panel: #11192c;
+      --border: #243352;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #122640 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 20px 16px 44px;
+    }
+
+    .container {
+      max-width: 1260px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 16px 20px;
+      background: rgba(17, 25, 44, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+    .brand-logo {
+      width: 40px; height: 40px; border-radius: 11px;
+      background: linear-gradient(135deg, #10b981, #38bdf8);
+      display: grid; place-items: center; font-weight: 900; color: #05131f; font-size: 17px;
+    }
+
+    .brand h1 { font-size: 20px; font-weight: 800; letter-spacing: 0.3px; }
+    .brand p { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .pill {
+      font-size: 12px; font-weight: 700; padding: 5px 12px; border-radius: 999px;
+      border: 1px solid var(--border); background: #0b1222; color: var(--muted);
+    }
+    .pill.pwm { background: rgba(16, 185, 129, 0.16); color: #34d399; border-color: rgba(16, 185, 129, 0.45); }
+    .pill.mock { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border-color: rgba(245, 158, 11, 0.45); }
+    .pill.online { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.35); }
+
+    /* 三大 KPI */
+    .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    @media (max-width: 860px) { .kpi-grid { grid-template-columns: 1fr; } }
+
+    .kpi-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+      padding: 16px 18px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .kpi-card.highlight {
+      background: linear-gradient(145deg, rgba(16, 185, 129, 0.15), rgba(17, 25, 44, 0.96));
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .kpi-value { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.15; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+    .val-green { color: #34d399; }
+    .val-cyan { color: #38bdf8; }
+    .val-amber { color: #fbbf24; }
+    .val-purple { color: #c4b5fd; }
+
+    .progress-track { height: 6px; border-radius: 999px; background: #0b1222; overflow: hidden; margin-top: 3px; }
+    .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #10b981, #38bdf8); transition: width 0.25s ease; }
+
+    /* 主分栏 */
+    .main-grid { display: grid; grid-template-columns: 1.02fr 1.12fr; gap: 18px; align-items: start; }
+    @media (max-width: 980px) { .main-grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 16px; padding: 18px 20px;
+    }
+
+    .card-head {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 14px; gap: 10px; flex-wrap: wrap;
+    }
+
+    .card-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+
+    button {
+      font-family: inherit; font-size: 13px; font-weight: 600;
+      padding: 7px 12px; border-radius: 9px; border: 1px solid var(--border);
+      background: #0b1222; color: var(--text); cursor: pointer; transition: all 0.14s ease;
+    }
+    button:hover { border-color: var(--cyan); color: #bae6fd; }
+    button:active { transform: translateY(1px); }
+
+    .btn-green { background: rgba(16, 185, 129, 0.18); border-color: var(--green); color: #6ee7b7; }
+    .btn-cyan { background: rgba(56, 189, 248, 0.18); border-color: var(--cyan); color: #7dd3fc; }
+    .btn-amber { background: rgba(245, 158, 11, 0.18); border-color: var(--amber); color: #fcd34d; }
+    .btn-red { background: rgba(239, 68, 68, 0.18); border-color: var(--red); color: #fca5a5; }
+    .btn-purple { background: rgba(167, 139, 250, 0.18); border-color: var(--purple); color: #ddd6fe; }
+    .btn-sm { font-size: 12px; padding: 5px 9px; border-radius: 7px; }
+
+    .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 700; }
+    .tag-red { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .tag-green { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+    .tag-blue { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+    .tag-amber { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+
+    /* 云台工位与动作 */
+    .preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+    @media (max-width: 560px) { .preset-grid { grid-template-columns: 1fr; } }
+
+    .preset-box {
+      background: #0b1222; border: 1px solid var(--border); border-radius: 11px;
+      padding: 10px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .preset-box .title { font-size: 13px; font-weight: 700; }
+    .preset-box .coord { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .preset-box .ops { display: flex; gap: 6px; margin-top: 2px; }
+
+    .radar-wrap {
+      background: #091020; border: 1px solid var(--border); border-radius: 14px;
+      padding: 10px; display: flex; flex-direction: column; align-items: center; gap: 6px;
+    }
+    .radar-svg { width: 100%; max-width: 440px; height: auto; cursor: crosshair; user-select: none; }
+
+    .telemetry-bar { width: 100%; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .mini-stat { background: #0d1629; border: 1px solid #1f2e4d; border-radius: 8px; padding: 7px 8px; text-align: center; }
+    .mini-stat .k { font-size: 11px; color: var(--muted); }
+    .mini-stat .v { font-size: 13px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+    .sliders { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .slider-header { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+    .slider-header strong { color: var(--cyan); font-variant-numeric: tabular-nums; }
+    input[type="range"] {
+      -webkit-appearance: none; width: 100%; height: 10px; border-radius: 999px;
+      background: #0b1222; border: 1px solid var(--border); outline: none; cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 22px; height: 22px; border-radius: 50%;
+      background: var(--cyan); border: 3px solid #080d1a; box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+    }
+
+    .action-row { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+
+    /* 药盒计划卡片 */
+    .plan-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+    .plan-item {
+      background: #0b1222; border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .plan-item.done { border-color: rgba(16, 185, 129, 0.5); }
+    .plan-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .plan-name { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .plan-meta { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .plan-ops { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    /* 新增计划折叠表单 */
+    .add-form {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+      background: #091020; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; margin-bottom: 14px;
+    }
+    .add-form input, .add-form select {
+      padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border);
+      background: #0b1222; color: var(--text); font-size: 12px; outline: none;
+    }
+
+    /* 证据时间线 */
+    .timeline { display: flex; flex-direction: column; gap: 9px; max-height: 360px; overflow-y: auto; padding-right: 4px; }
+    .event-item {
+      background: #0b1222; border: 1px solid var(--border); border-left: 4px solid var(--cyan);
+      border-radius: 10px; padding: 10px 13px; display: flex; flex-direction: column; gap: 5px;
+    }
+    .event-item.verified { border-left-color: var(--green); }
+    .event-item.blocked { border-left-color: var(--red); }
+    .ev-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .ev-type { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+    .ev-time { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .ev-body { font-size: 12px; color: #cbd5e1; line-height: 1.5; }
+    .ev-img { margin-top: 4px; max-width: 160px; border-radius: 7px; border: 1px solid var(--border); }
+
+    /* 底部两格 */
+    .bottom-grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 18px; }
+    @media (max-width: 860px) { .bottom-grid { grid-template-columns: 1fr; } }
+
+    pre {
+      background: #080d1a; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; font-size: 12px; color: #bae6fd; overflow-x: auto; max-height: 210px; line-height: 1.45;
+    }
+
+    .input-inline { display: flex; gap: 8px; flex-wrap: wrap; }
+    .input-inline input {
+      flex: 1; min-width: 180px; padding: 8px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: #080d1a; color: var(--text); font-size: 13px; outline: none;
+    }
+
+    .toast {
+      position: fixed; bottom: 22px; right: 22px; background: #1e293b;
+      border: 1px solid var(--cyan); color: var(--text); padding: 10px 16px;
+      border-radius: 10px; font-size: 13px; opacity: 0; pointer-events: none;
+      transition: opacity 0.2s ease; z-index: 99; max-width: 420px;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- 顶部栏 -->
+    <header>
+      <div class="brand">
+        <div class="brand-logo">PD</div>
+        <div>
+          <h1>PineDose · 「眼见为实」服药与微健康督导官</h1>
+          <p>松果 CAM (O5 Harness + MiniCPM-V/OCR) × 鲁班猫2 (RK3568 双轴拟人云台与视觉证据看板)</p>
+        </div>
+      </div>
+
+      <div class="badges">
+        <span id="driverBadge" class="pill mock">检测驱动中...</span>
+        <span id="udpBadge" class="pill online">UDP :8081 · 0 包</span>
+        <span id="uptimeBadge" class="pill online">运行 0s</span>
+        <label class="pill online" style="cursor:pointer; display:inline-flex; align-items:center; gap:5px;">
+          <input type="checkbox" id="voiceToggle" checked style="accent-color:#10b981; cursor:pointer;" />
+          黑松果喇叭播报
+        </label>
+        <div class="pill online" style="display:inline-flex; align-items:center; gap:6px; padding:4px 10px; flex-wrap:wrap;">
+          <span style="font-size:12px;">VoxCPM2</span>
+          <select id="voiceStyle" disabled title="音色已统一锁定：所有播报均为豆包风清亮女声" style="background:#0f172a; color:#e2e8f0; border:1px solid #334155; border-radius:6px; font-size:11px; padding:2px 4px;">
+            <option value="A bright, clear, warm young Chinese female voice in her early 20s, natural conversational and friendly tone, slightly cheerful, smooth and moderate pace">豆包风清亮女声（全局统一）</option>
+          </select>
+          <label class="btn-sm" style="padding:2px 6px; font-size:11px; cursor:pointer; background:#1e293b; border:1px solid #38bdf8; color:#7dd3fc;" title="上传一段 3~15 秒豆包或家人语音(.wav/.mp3)直接 1:1 克隆音色">
+            <span id="cloneVoiceLabel">克隆音色</span>
+            <input type="file" id="cloneVoiceInput" accept="audio/*" style="display:none;" onchange="uploadCloneVoice(this)" />
+          </label>
+          <button id="clearCloneBtn" class="btn-sm" style="display:none; padding:2px 5px; font-size:11px;" onclick="clearCloneVoice()" title="恢复预设音色">✕</button>
+          <span style="font-size:12px;">音量</span>
+          <input type="range" id="voiceVolume" min="0" max="100" value="10" style="width:68px; accent-color:#10b981; cursor:pointer;" oninput="onVolumeChange(this.value)" />
+          <span id="voiceVolumeVal" style="font-size:12px; min-width:30px; text-align:right;">10%</span>
+          <button class="btn-sm" style="padding:2px 6px; font-size:11px;" onclick="testSpeakerVolume()">试听</button>
+        </div>
+        <button type="button" class="btn-cyan btn-sm" onclick="document.querySelectorAll('img').forEach(i=>{if((i.src||'').includes(':8091')){i.src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';}}); window.location.href='/themes';">🎨 切换极简/长辈/路演风格</button>
+        <button type="button" class="btn-sm" style="background:#1e293b; border:1px solid #f59e0b; color:#fde68a;" onclick="dumpBlackbox()">📼 导出近2分钟黑匣子</button>
+        <button class="btn-purple btn-sm" onclick="voiceCheckHistory()">语音查今日记录</button>
+        <button class="btn-red btn-sm" onclick="resetLogs()">清空今日记录</button>
+      </div>
+    </header>
+
+    <!-- 定时吃药/喝水与双模式隐私守护状态栏 -->
+    <div id="remBar" style="margin-bottom:14px; padding:12px 16px; border-radius:12px; border:1px solid var(--border); background:#0f172a; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div id="remBarText" style="font-size:13px; color:#cbd5e1; font-weight:600;">🛡️ 严格隐私模式待命中：吃药/喝水打卡后自动延迟 8 秒物理面壁，到点自动转身唤醒</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button id="btnModePrivacy" type="button" class="btn-purple btn-sm" onclick="setGuardMode('privacy_patrol')">🛡️ 严格隐私模式</button>
+        <button id="btnModeCompanion" type="button" class="btn-sm" onclick="setGuardMode('companion')">👀 全天伴随模式</button>
+        <span style="color:#334155;">|</span>
+        <button type="button" class="btn-sm" style="background:linear-gradient(135deg,#7c3aed,#2563eb); color:#fff; border:none;" onclick="oneClickDemoPrivacy()">🎬 一键演示：隐私闭环</button>
+        <button type="button" class="btn-sm" style="background:linear-gradient(135deg,#059669,#0284c7); color:#fff; border:none;" onclick="oneClickDemoCompanion()">🎬 一键演示：伴随守护</button>
+        <span style="color:#334155;">|</span>
+        <button type="button" class="btn-green btn-sm" onclick="scheduleReminderIn(10, 'medicine')">⏱ 10秒吃药</button>
+        <button type="button" class="btn-cyan btn-sm" onclick="scheduleReminderIn(10, 'water')">💧 10秒喝水</button>
+        <button type="button" class="btn-amber btn-sm" style="background:#b45309; color:#fff;" onclick="triggerReminderNow(false)">🔍 无人寻人</button>
+        <button type="button" class="btn-sm" onclick="dismissReminderNow()">暂停</button>
+      </div>
+    </div>
+
+    <!-- 三大健康指标 -->
+    <div class="kpi-grid">
+      <div class="kpi-card highlight">
+        <div class="kpi-label">今日服药 / 补剂视觉打卡</div>
+        <div id="kpiMed" class="kpi-value val-green">0 / 3</div>
+        <div class="progress-track"><div id="medBar" class="progress-fill"></div></div>
+        <div class="kpi-sub">必须亲眼确认吞咽才打勾，杜绝“以为吃了”</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">今日主动饮水打卡</div>
+        <div id="kpiWater" class="kpi-value val-cyan">0 / 8 杯</div>
+        <div class="progress-track"><div id="waterBar" class="progress-fill"></div></div>
+        <div class="kpi-sub">先扭头看水杯水位，再提醒喝水确认</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">防呆拦阻战绩（防错 / 防重吃）</div>
+        <div id="kpiBlocked" class="kpi-value val-amber">0 次</div>
+        <div id="kpiBlockedSub" class="kpi-sub">防吃错药 0 次 · 防糊涂重吃 0 次</div>
+      </div>
+    </div>
+
+    <!-- 松果 CAM 实时追踪画面 -->
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">
+          松果 CAM 实时视觉追踪画面（AX630C NPU YOLO11-Pose）
+          <span id="camBadge" class="tag tag-green">实时流 10.232.11.200:8091</span>
+        </div>
+        <button class="btn-cyan btn-sm" onclick="reloadCamStream()">刷新画面</button>
+      </div>
+      <div style="display:flex; justify-content:center; align-items:center; background:#070c18; border:1px solid var(--border); border-radius:12px; overflow:hidden; min-height:220px;">
+        <img id="liveCamImg" src="http://10.232.11.200:8091/video" alt="松果 CAM 实时画面" style="width:100%; max-width:640px; height:auto; display:block;" onerror="onCamError()" onload="onCamLoad()" />
+        <div id="camFallback" style="display:none; padding:28px 16px; text-align:center; color:var(--muted); font-size:13px; line-height:1.8;">
+          当前未检测到松果 CAM 视频流（<code>http://10.232.11.200:8091/video</code>）。<br />
+          若正在运行 <strong>MiniCPM-O Harness</strong> 实时语音对话，摄像头会独占在松果 CAM 屏幕上；切换到 <strong>PineDose 追踪</strong> 即可在此同步观看。
+        </div>
+      </div>
+
+      <!-- 实时追踪速度与手感调参面板（0 秒热生效） -->
+      <div style="margin-top:14px; background:#0b1222; border:1px solid var(--border); border-radius:12px; padding:12px 14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <strong style="font-size:13px; color:#7dd3fc;">追踪手感实时调速（拖动即生效，无需重启）</strong>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            <button class="btn-sm" onclick="applyTunePreset('gentle')">温柔防抖</button>
+            <button class="btn-cyan btn-sm" onclick="applyTunePreset('balanced')">平衡推荐</button>
+            <button class="btn-amber btn-sm" onclick="applyTunePreset('fast')">极速跟手</button>
+            <label style="font-size:12px; color:var(--muted); margin-left:6px; cursor:pointer;"><input type="checkbox" id="tInvPan" onchange="pushTune()" /> 反左右</label>
+            <label style="font-size:12px; color:var(--muted); cursor:pointer;"><input type="checkbox" id="tInvTilt" onchange="pushTune()" /> 反上下</label>
+          </div>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:12px;">
+          <div>
+            <div class="slider-header"><span>左右速度 Kp_Pan</span><strong id="vKpPan">120</strong></div>
+            <input id="tKpPan" type="range" min="20" max="220" step="5" value="120" oninput="pushTune()" />
+          </div>
+          <div>
+            <div class="slider-header"><span>上下速度 Kp_Tilt</span><strong id="vKpTilt">110</strong></div>
+            <input id="tKpTilt" type="range" min="20" max="180" step="5" value="110" oninput="pushTune()" />
+          </div>
+          <div>
+            <div class="slider-header"><span>舵机斜坡上限 (°/s)</span><strong id="vSpeed">120°/s</strong></div>
+            <input id="tSpeed" type="range" min="40" max="240" step="10" value="120" oninput="pushTune()" />
+          </div>
+          <div>
+            <div class="slider-header"><span>唤醒死区（越大越稳）</span><strong id="vDead">12%</strong></div>
+            <input id="tDead" type="range" min="6" max="20" step="1" value="12" oninput="pushTune()" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 主内容左右分栏 -->
+    <div class="main-grid">
+      <!-- 左侧：3 大物理工位 + 拟人动作 + 双轴雷达 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">
+            双轴拟人云台控制台
+            <span id="gimbalStateTag" class="tag tag-blue">已释放</span>
+          </div>
+          <span id="sourceTag" style="font-size: 12px; color: var(--muted);">动作: idle</span>
+        </div>
+
+        <!-- 3 大预设物理工位 -->
+        <div class="preset-grid">
+          <div class="preset-box">
+            <div class="title">① 人物对话位</div>
+            <div id="presetUserCoord" class="coord">Pan 90° · Tilt 90°</div>
+            <div class="ops">
+              <button class="btn-cyan btn-sm" style="flex:1;" onclick="goPreset('user')">前往</button>
+              <button class="btn-sm" title="把当前角度存为人物位" onclick="savePreset('user')">标定</button>
+            </div>
+          </div>
+
+          <div class="preset-box">
+            <div class="title">② 药盒/水杯角</div>
+            <div id="presetMedCoord" class="coord">Pan 52° · Tilt 62°</div>
+            <div class="ops">
+              <button class="btn-amber btn-sm" style="flex:1;" onclick="goPreset('med_tray')">前往</button>
+              <button class="btn-sm" title="把当前角度存为药盒水杯位" onclick="savePreset('med_tray')">标定</button>
+            </div>
+          </div>
+
+          <div class="preset-box">
+            <div class="title">③ 物理隐私面壁</div>
+            <div id="presetPrivCoord" class="coord">Pan 165° · Tilt 45°</div>
+            <div class="ops">
+              <button class="btn-purple btn-sm" style="flex:1;" onclick="goPreset('privacy')">面壁</button>
+              <button class="btn-sm" title="把当前角度存为隐私位" onclick="savePreset('privacy')">标定</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 拟人情绪动作快捷栏 -->
+        <div class="action-row" style="margin-top:0; margin-bottom:12px;">
+          <button class="btn-green" onclick="doEmotion('nod')">开心点头（打卡表扬）</button>
+          <button class="btn-amber" onclick="doEmotion('shake')">摇头拦阻（拿错/重吃）</button>
+          <button class="btn-cyan" onclick="postAction('/api/gimbal/look_around', {speed_dps: 42}, '启动从容左右巡视')">左右巡视</button>
+          <button id="udpTrackBtn" class="btn-green" onclick="toggleUdpTrack()">追人：已开启</button>
+          <button class="btn-red" onclick="postAction('/api/gimbal/release', {}, '已释放力矩并暂停追人')">释放力矩</button>
+        </div>
+
+        <!-- 2D 雷达与实时坐标 -->
+        <div class="radar-wrap">
+          <svg id="radarSvg" class="radar-svg" viewBox="0 0 360 210">
+            <rect x="20" y="14" width="320" height="174" rx="8" fill="#070c18" stroke="#1e2d4a" />
+            <rect x="46.7" y="57" width="266.6" height="87" rx="4" fill="rgba(16, 185, 129, 0.08)" stroke="#10b981" stroke-dasharray="4 4" stroke-width="1.2" />
+            <text x="180" y="50" fill="#34d399" font-size="10" text-anchor="middle">安全软限位区 (Pan 15°–165° · Tilt 45°–135°)</text>
+            <line x1="180" y1="14" x2="180" y2="188" stroke="#1e2d4a" stroke-dasharray="3 3" />
+            <line x1="20" y1="101" x2="340" y2="101" stroke="#1e2d4a" stroke-dasharray="3 3" />
+            <text x="180" y="204" fill="#64748b" font-size="10" text-anchor="middle">点击画布直接指向角度 · 调好桌角药盒位置后点上方「标定」保存</text>
+            <circle id="targetDot" cx="180" cy="101" r="10" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="3 2" />
+            <line id="trackLine" x1="180" y1="101" x2="180" y2="101" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.6" />
+            <circle id="currentDot" cx="180" cy="101" r="7" fill="#38bdf8" stroke="#f8fafc" stroke-width="2" />
+          </svg>
+
+          <div class="telemetry-bar">
+            <div class="mini-stat"><div class="k">1 号 Pan (Pin 8)</div><div id="panReadout" class="v">90.0° · 1500μs</div></div>
+            <div class="mini-stat"><div class="k">2 号 Tilt (Pin 10)</div><div id="tiltReadout" class="v">90.0° · 1500μs</div></div>
+            <div class="mini-stat"><div class="k">最新帧丢弃旧包</div><div id="dropReadout" class="v">0 帧</div></div>
+          </div>
+        </div>
+
+        <div class="sliders">
+          <div>
+            <div class="slider-header"><span>1 号 Pan 左右摇头</span><strong id="panSliderVal">90°</strong></div>
+            <input id="panSlider" type="range" min="9" max="171" step="1" value="90" />
+          </div>
+          <div>
+            <div class="slider-header"><span>2 号 Tilt 上下点头</span><strong id="tiltSliderVal">90°</strong></div>
+            <input id="tiltSlider" type="range" min="45" max="135" step="1" value="90" />
+          </div>
+        </div>
+      </div>
+
+      <!-- 右侧：药盒计划 + 「我吃过了吗？」视觉证据墙 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">药盒计划与「眼见为实」防呆演示台</div>
+          <button class="btn-cyan btn-sm" onclick="toggleAddForm()">+ 手动/模拟拍药盒建计划</button>
+        </div>
+
+        <!-- 新增计划表单（默认折叠） -->
+        <div id="addForm" class="add-form" style="display:none;">
+          <input id="fName" placeholder="药名，如：维生素D3" />
+          <select id="fCat">
+            <option value="medicine">处方/常规药</option>
+            <option value="supplement">营养补剂</option>
+            <option value="water">主动喝水</option>
+            <option value="eye">护眼/眼药水</option>
+          </select>
+          <input id="fDosage" placeholder="剂量：如 每日1次 1粒饭后" />
+          <input id="fHint" placeholder="防错瓶身特征：如 蓝色透明瓶" />
+          <input id="fTimes" placeholder="时间点：如 08:30,20:00" value="09:00,20:00" />
+          <div style="display:flex; gap:6px;">
+            <input id="fTarget" type="number" min="1" max="12" value="1" style="width:70px;" title="每日目标次数" />
+            <button class="btn-green btn-sm" style="flex:1;" onclick="submitPlan()">保存计划</button>
+          </div>
+        </div>
+
+        <div id="planList" class="plan-list"></div>
+
+        <div class="card-head" style="margin-top: 8px; margin-bottom: 10px;">
+          <div class="card-title">「我吃过了吗？」视觉核验证据时间线</div>
+          <span style="font-size: 12px; color: var(--muted);">SQLite 持久留证</span>
+        </div>
+        <div id="evidenceList" class="timeline"></div>
+      </div>
+    </div>
+
+    <!-- 底部：O5 Harness 完整配置 + 飞书机器人 -->
+    <div class="bottom-grid">
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">松果 CAM · PineDose 专属 O5 Harness 配置（含人设 + 7 个工具）</div>
+          <button class="btn-cyan btn-sm" onclick="copyO5Snippet()">一键复制 JSON</button>
+        </div>
+        <pre id="o5SnippetBox">加载中...</pre>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">飞书本人 / 家属守护推送</div>
+          <span id="feishuStatus" class="tag tag-blue">未配置 Webhook</span>
+        </div>
+        <p style="font-size: 13px; color: var(--muted); line-height: 1.6; margin-bottom: 12px;">
+          服药打卡完成自动发绿色健康小报，防吃错药/超时漏服自动发红色守护告警（通过环境变量 <code style="color:#7dd3fc;">FEISHU_WEBHOOK_URL</code> 注入，安全不入库）：
+        </p>
+        <div class="input-inline">
+          <input id="webhookInput" type="password" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+          <button class="btn-amber" onclick="testFeishu()">测试推送卡片</button>
+        </div>
+        <div id="feishuResult" style="margin-top: 10px; font-size: 12px; color: var(--muted);"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const panSlider = document.getElementById("panSlider");
+    const tiltSlider = document.getElementById("tiltSlider");
+    const panSliderVal = document.getElementById("panSliderVal");
+    const tiltSliderVal = document.getElementById("tiltSliderVal");
+    const radarSvg = document.getElementById("radarSvg");
+    const targetDot = document.getElementById("targetDot");
+    const currentDot = document.getElementById("currentDot");
+    const trackLine = document.getElementById("trackLine");
+
+    let throttleTimer = null;
+    let pendingTarget = null;
+    let dragging = false;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    const voiceVolumeInput = document.getElementById("voiceVolume");
+    const voiceVolumeVal = document.getElementById("voiceVolumeVal");
+    const voiceStyleSelect = document.getElementById("voiceStyle");
+    let speakerVolume = Number(localStorage.getItem("pinedose_speaker_volume") ?? 65);
+    if (Number.isNaN(speakerVolume)) speakerVolume = 65;
+    speakerVolume = Math.max(0, Math.min(100, speakerVolume));
+    const DEFAULT_VOICE_STYLE = "A bright, clear, warm young Chinese female voice in her early 20s, natural conversational and friendly tone, slightly cheerful, smooth and moderate pace";
+    let speakerStyle = DEFAULT_VOICE_STYLE;
+    try { localStorage.setItem("pinedose_speaker_style", DEFAULT_VOICE_STYLE); } catch (_) {}
+    if (voiceVolumeInput) voiceVolumeInput.value = String(speakerVolume);
+    if (voiceVolumeVal) voiceVolumeVal.textContent = `${speakerVolume}%`;
+    if (voiceStyleSelect) voiceStyleSelect.value = speakerStyle;
+    const cloneVoiceLabel = document.getElementById("cloneVoiceLabel");
+    const clearCloneBtn = document.getElementById("clearCloneBtn");
+    let draggingVolume = false;
+    let volSyncTimer = null;
+    if (voiceVolumeInput) {
+      voiceVolumeInput.addEventListener("pointerdown", () => (draggingVolume = true));
+      window.addEventListener("pointerup", () => (draggingVolume = false));
+    }
+
+    function updateCloneBadge(name) {
+      if (!cloneVoiceLabel || !clearCloneBtn) return;
+      if (name) {
+        cloneVoiceLabel.textContent = `克隆: ${name.slice(0, 8)}`;
+        clearCloneBtn.style.display = "inline-block";
+      } else {
+        cloneVoiceLabel.textContent = "克隆音色";
+        clearCloneBtn.style.display = "none";
+      }
+    }
+
+    function uploadCloneVoice(input) {
+      if (input) input.value = "";
+      showToast("音色已全局统一为豆包风清亮女声，声音克隆已关闭");
+      return;
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const res = await fetch("http://127.0.0.1:18081/api/clone_voice", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: file.name, ref_audio: reader.result }),
+          });
+          const data = await res.json();
+          if (data.ok) {
+            updateCloneBadge(data.clone_name);
+            showToast(`已启用 VoxCPM2 声音克隆：${file.name}`);
+            speakText("哈喽，我已经学会这个声音啦，以后就用这个声音提醒你按时吃药喝水哦！");
+          } else {
+            showToast("克隆失败：" + (data.error || "未知错误"));
+          }
+        } catch (_) {
+          showToast("上传克隆音频失败，请检查中继服务");
+        }
+        input.value = "";
+      };
+      reader.readAsDataURL(file);
+    }
+
+    async function clearCloneVoice() {
+      try {
+        await fetch("http://127.0.0.1:18081/api/clone_voice", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "", ref_audio: "" }),
+        });
+        updateCloneBadge("");
+        showToast("已恢复 VoxCPM2 预设音色");
+      } catch (_) {}
+    }
+
+    function onVolumeChange(val) {
+      speakerVolume = Math.max(0, Math.min(100, Number(val)));
+      if (voiceVolumeVal) voiceVolumeVal.textContent = `${speakerVolume}%`;
+      try { localStorage.setItem("pinedose_speaker_volume", String(speakerVolume)); } catch (_) {}
+      clearTimeout(volSyncTimer);
+      volSyncTimer = setTimeout(() => {
+        fetch("http://127.0.0.1:18081/api/volume", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ volume: speakerVolume, style: speakerStyle }),
+        }).catch(() => {});
+      }, 120);
+    }
+
+    async function syncBoardVolume() {
+      if (draggingVolume) return;
+      try {
+        const res = await fetch("http://127.0.0.1:18081/api/volume");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (typeof data.volume === "number" && !draggingVolume) {
+          speakerVolume = Math.max(0, Math.min(100, Math.round(data.volume)));
+          if (voiceVolumeInput) voiceVolumeInput.value = String(speakerVolume);
+          if (voiceVolumeVal) voiceVolumeVal.textContent = `${speakerVolume}%`;
+          try { localStorage.setItem("pinedose_speaker_volume", String(speakerVolume)); } catch (_) {}
+        }
+        updateCloneBadge(data.clone_name || "");
+      } catch (_) {}
+    }
+    syncBoardVolume();
+    setInterval(syncBoardVolume, 2500);
+
+    function onStyleChange(style) {
+      speakerStyle = DEFAULT_VOICE_STYLE;
+      try { localStorage.setItem("pinedose_speaker_style", DEFAULT_VOICE_STYLE); } catch (_) {}
+    }
+
+    function testSpeakerVolume() {
+      speakText(`你好呀，我是 PineDose 督导官，当前音量百分之${speakerVolume}，记得按时吃药喝水哦。`);
+    }
+
+    async function speakText(text) {
+      const toggle = document.getElementById("voiceToggle");
+      if (!toggle || !toggle.checked || !text || speakerVolume <= 0) return;
+      // 统一由黑松果 CAM 板载喇叭 + VoxCPM2 固定女声播报；不回退到电脑浏览器语音，保证全局音色唯一
+      try {
+        await fetch("http://127.0.0.1:18081/api/speak", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: String(text), volume: speakerVolume, style: DEFAULT_VOICE_STYLE }),
+        });
+      } catch (_) {}
+    }
+
+    async function voiceCheckHistory() {
+      await postAction("/api/tools/check_history", {}, "", true);
+    }
+
+    function escapeHtml(str) {
+      return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function degToSvg(pan, tilt) {
+      return { x: 20 + (pan / 180) * 320, y: 188 - (tilt / 180) * 174 };
+    }
+
+    function scheduleGimbal(pan, tilt) {
+      pendingTarget = { pan: Number(pan), tilt: Number(tilt) };
+      panSliderVal.textContent = `${Math.round(pan)}°`;
+      tiltSliderVal.textContent = `${Math.round(tilt)}°`;
+      if (!throttleTimer) {
+        throttleTimer = setTimeout(async () => {
+          throttleTimer = null;
+          if (!pendingTarget) return;
+          const payload = pendingTarget;
+          pendingTarget = null;
+          try {
+            await fetch("/api/gimbal/target", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...payload, source: "web-slider" }),
+            });
+          } catch (_) {}
+        }, 100);
+      }
+    }
+
+    panSlider.addEventListener("pointerdown", () => (dragging = true));
+    tiltSlider.addEventListener("pointerdown", () => (dragging = true));
+    window.addEventListener("pointerup", () => (dragging = false));
+    panSlider.addEventListener("input", () => scheduleGimbal(panSlider.value, tiltSlider.value));
+    tiltSlider.addEventListener("input", () => scheduleGimbal(panSlider.value, tiltSlider.value));
+
+    radarSvg.addEventListener("click", (e) => {
+      const rect = radarSvg.getBoundingClientRect();
+      const sx = ((e.clientX - rect.left) / rect.width) * 360;
+      const sy = ((e.clientY - rect.top) / rect.height) * 210;
+      const pan = Math.max(15, Math.min(165, ((sx - 20) / 320) * 180));
+      const tilt = Math.max(45, Math.min(135, ((188 - sy) / 174) * 180));
+      panSlider.value = Math.round(pan);
+      tiltSlider.value = Math.round(tilt);
+      scheduleGimbal(pan, tilt);
+    });
+
+    async function postAction(url, body, okMsg, shouldSpeak = false) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body || {}),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          const msg = data.message || okMsg || "操作成功";
+          showToast(msg);
+          if (shouldSpeak || data.message) speakText(msg);
+          refreshAll();
+        } else {
+          showToast(data.error || "操作失败");
+        }
+      } catch (_) {
+        showToast("请求失败，请检查后端服务");
+      }
+    }
+
+    let udpTrackingOn = true;
+    function toggleUdpTrack() {
+      const next = !udpTrackingOn;
+      postAction("/api/gimbal/udp_tracking", { enabled: next }, next ? "已恢复实时追人" : "已暂停实时追人（可安心测试预设动作）");
+    }
+
+    function goPreset(name) {
+      const voiceMap = {
+        user: "你好，我转过来面向你啦。",
+        med_tray: "我转过去看看桌角的药盒和水杯。",
+        privacy: "好的，进入物理隐私模式，我已经扭头面壁休息啦。",
+      };
+      postAction("/api/gimbal/preset", { preset: name, speed_dps: 55 }, voiceMap[name] || name, true);
+    }
+
+    function savePreset(name) {
+      postAction("/api/gimbal/preset/save", { preset: name }, "已把当前云台角度永久标定到该工位", true);
+    }
+
+    function doEmotion(gesture) {
+      const labels = {
+        nod: "太棒了，为你点赞！",
+        shake: "等等，请再确认一下哦！",
+        curious: "让我凑近仔细看看。",
+      };
+      postAction("/api/gimbal/emotion", { gesture }, labels[gesture] || gesture, true);
+    }
+
+    function verifyDemo(planName, bottleHint, mismatch) {
+      postAction("/api/dose/verify", {
+        plan_name: planName,
+        observed_bottle: mismatch ? "深紫色睡前褪黑素" : bottleHint,
+        bottle_mismatch: Boolean(mismatch),
+        swallowed: true,
+        notify_feishu: true,
+      }, "", true);
+    }
+
+    function toggleAddForm() {
+      const el = document.getElementById("addForm");
+      el.style.display = el.style.display === "none" ? "grid" : "none";
+    }
+
+    async function submitPlan() {
+      const name = document.getElementById("fName").value.trim();
+      if (!name) return showToast("请输入药品或习惯名称");
+      await postAction("/api/dose/plans", {
+        name,
+        category: document.getElementById("fCat").value,
+        dosage: document.getElementById("fDosage").value.trim() || "每日按时服用",
+        bottle_hint: document.getElementById("fHint").value.trim(),
+        schedule_times: document.getElementById("fTimes").value.trim() || "09:00",
+        daily_target: Number(document.getElementById("fTarget").value) || 1,
+      }, `已保存计划「${name}」`);
+      document.getElementById("fName").value = "";
+      document.getElementById("addForm").style.display = "none";
+    }
+
+    function resetLogs() {
+      postAction("/api/dose/reset", {}, "今日服药/饮水打卡与防呆记录已清空");
+    }
+
+    async function testFeishu() {
+      const url = document.getElementById("webhookInput").value.trim();
+      const resEl = document.getElementById("feishuResult");
+      resEl.textContent = "发送中...";
+      try {
+        const res = await fetch("/api/feishu/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ webhook_url: url }),
+        });
+        const data = await res.json();
+        resEl.style.color = data.ok ? "#34d399" : "#fbbf24";
+        resEl.textContent = data.ok ? "飞书测试卡片发送成功！" : `未发送：${(data.feishu && data.feishu.reason) || "请检查 Webhook"}`;
+        refreshAll();
+      } catch (_) {
+        resEl.style.color = "#f87171";
+        resEl.textContent = "请求异常";
+      }
+    }
+
+    function renderPlans(plans) {
+      const box = document.getElementById("planList");
+      box.innerHTML = plans
+        .map((p) => {
+          const isWater = p.category === "water";
+          const catBadge = isWater
+            ? `<span class="tag tag-blue">饮水</span>`
+            : `<span class="tag ${p.completed ? "tag-green" : "tag-amber"}">${p.today_done}/${p.daily_target} 次</span>`;
+          const lastTxt = p.last_verified_hm ? ` · 最近核验 ${p.last_verified_hm}` : "";
+          return `
+            <div class="plan-item ${p.completed ? "done" : ""}">
+              <div class="plan-top">
+                <div class="plan-name">${escapeHtml(p.name)} ${catBadge}</div>
+                <span style="font-size:11px; color:var(--muted);">时间：${escapeHtml(p.schedule_times)}${lastTxt}</span>
+              </div>
+              <div class="plan-meta">
+                用法：${escapeHtml(p.dosage)} ｜ <strong>防错外观：</strong>${escapeHtml(p.bottle_hint || "未指定")}
+              </div>
+              <div class="plan-ops">
+                <button class="btn-green btn-sm" onclick="verifyDemo('${escapeHtml(p.name)}','${escapeHtml(p.bottle_hint)}',false)">
+                  ${isWater ? "眼见为实喝水 (+1杯 · 点头)" : "眼见为实打卡（点头 / 再点测防重吃）"}
+                </button>
+                ${isWater ? "" : `<button class="btn-red btn-sm" onclick="verifyDemo('${escapeHtml(p.name)}','${escapeHtml(p.bottle_hint)}',true)">模拟拿错药瓶（摇头拦阻）</button>`}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    function renderEvidence(logs) {
+      const box = document.getElementById("evidenceList");
+      if (!logs || logs.length === 0) {
+        box.innerHTML = `<div style="text-align:center; padding:26px 10px; color:var(--muted); font-size:13px;">今日暂无视觉核验记录。<br />点击上方按钮，即可在真机云台上体验「点头打卡 / 摇头拦阻拿错药 / 防重吃拦截」！</div>`;
+        return;
+      }
+      box.innerHTML = logs
+        .map((log) => {
+          const isOk = log.status === "verified";
+          const badge = isOk
+            ? `<span class="tag tag-green">已核验打卡</span>`
+            : log.status === "wrong_bottle_blocked"
+            ? `<span class="tag tag-red">防吃错拦阻</span>`
+            : `<span class="tag tag-amber">防重吃拦阻</span>`;
+          const img = log.image_url ? `<img class="ev-img" src="${escapeHtml(log.image_url)}" alt="evidence" />` : "";
+          return `
+            <div class="event-item ${isOk ? "verified" : "blocked"}">
+              <div class="ev-top">
+                <div class="ev-type">${escapeHtml(log.plan_name)} ${badge}</div>
+                <div class="ev-time">${escapeHtml(log.created_at)}</div>
+              </div>
+              <div class="ev-body">${escapeHtml(log.vlm_verdict)}</div>
+              ${img}
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    let lastDoseJson = "";
+
+    function renderStatus(data) {
+      const g = data.gimbal;
+      const s = data.stats;
+      const d = data.dose;
+
+      const driverBadge = document.getElementById("driverBadge");
+      driverBadge.textContent = g.driver_mode === "pwm" ? "RK3568 硬件 PWM" : "MOCK 仿真模式";
+      driverBadge.className = g.driver_mode === "pwm" ? "pill pwm" : "pill mock";
+
+      // 定时吃药/喝水提醒与双模式隐私状态栏实时同步
+      const rem = data.reminder || { state: "idle", guard_mode: "privacy_patrol" };
+      const remBar = document.getElementById("remBar");
+      const remBarText = document.getElementById("remBarText");
+      const isPrivacyMode = (rem.guard_mode || "privacy_patrol") === "privacy_patrol";
+      const btnPriv = document.getElementById("btnModePrivacy");
+      const btnComp = document.getElementById("btnModeCompanion");
+      if (btnPriv && btnComp) {
+        btnPriv.className = isPrivacyMode ? "btn-purple btn-sm" : "btn-sm";
+        btnComp.className = !isPrivacyMode ? "btn-cyan btn-sm" : "btn-sm";
+      }
+      const modeTag = isPrivacyMode ? "🛡️ 严格隐私模式" : "👀 全天伴随模式";
+      if (remBar && remBarText) {
+        if (rem.state === "searching") {
+          remBar.style.background = "linear-gradient(135deg, rgba(245,158,11,0.28), rgba(234,88,12,0.28))";
+          remBar.style.borderColor = "#f59e0b";
+          remBarText.textContent = `🔍 ${modeTag} · 无人主动搜寻呼叫中（${rem.plan_name}）：云台正在左右巡视找人并语音呼叫！`;
+        } else if (rem.state === "waiting_intake") {
+          remBar.style.background = "linear-gradient(135deg, rgba(16,185,129,0.25), rgba(6,182,212,0.22))";
+          remBar.style.borderColor = "#10b981";
+          const icon = rem.category === "water" ? "💧 等待喝水打卡" : "💊 等待眼见为实吃药";
+          remBarText.textContent = `${icon}（${rem.plan_name} · ${rem.bottle_hint}）：完成后自动打卡${isPrivacyMode ? "并 8 秒后礼貌面壁" : ""}`;
+        } else if (isPrivacyMode && rem.auto_privacy_sec > 0) {
+          remBar.style.background = "linear-gradient(135deg, rgba(139,92,246,0.26), rgba(30,41,59,0.4))";
+          remBar.style.borderColor = "#a855f7";
+          remBarText.textContent = `🛡️ 严格隐私模式：打卡已完成，将在 ${rem.auto_privacy_sec} 秒后自动扭头 155° 物理面壁休息...`;
+        } else {
+          remBar.style.background = "#0f172a";
+          remBar.style.borderColor = "var(--border)";
+          remBarText.textContent = `${modeTag}（当前${rem.person_present ? "检测到人在桌前" : "桌前无人/面壁休息"}）：吃药或喝水巡检到点自动唤醒`;
+        }
+      }
+
+      document.getElementById("uptimeBadge").textContent = `运行 ${Math.floor(data.uptime_sec)}s`;
+      if (data.udp && data.udp.enabled) {
+        document.getElementById("udpBadge").textContent = `UDP :${data.udp.port} · ${data.udp.packets_ok} 包`;
+      }
+
+      // KPI
+      document.getElementById("kpiMed").textContent = `${d.med_done} / ${d.med_target}`;
+      const medPct = d.med_target > 0 ? Math.min(100, (d.med_done / d.med_target) * 100) : 0;
+      document.getElementById("medBar").style.width = `${medPct}%`;
+
+      document.getElementById("kpiWater").textContent = `${d.water_done} / ${d.water_target} 杯`;
+      const waterPct = d.water_target > 0 ? Math.min(100, (d.water_done / d.water_target) * 100) : 0;
+      document.getElementById("waterBar").style.width = `${waterPct}%`;
+
+      document.getElementById("kpiBlocked").textContent = `${d.total_blocked} 次`;
+      document.getElementById("kpiBlockedSub").textContent = `防吃错药 ${d.wrong_bottle_blocked} 次 · 防糊涂重吃 ${d.duplicate_blocked} 次`;
+
+      // 预设工位坐标显示
+      if (g.presets) {
+        if (g.presets.user) document.getElementById("presetUserCoord").textContent = `Pan ${g.presets.user.pan}° · Tilt ${g.presets.user.tilt}°`;
+        if (g.presets.med_tray) document.getElementById("presetMedCoord").textContent = `Pan ${g.presets.med_tray.pan}° · Tilt ${g.presets.med_tray.tilt}°`;
+        if (g.presets.privacy) document.getElementById("presetPrivCoord").textContent = `Pan ${g.presets.privacy.pan}° · Tilt ${g.presets.privacy.tilt}°`;
+      }
+
+      // 雷达点
+      const curPt = degToSvg(g.pan, g.tilt);
+      const tgtPt = degToSvg(g.target_pan, g.target_tilt);
+      currentDot.setAttribute("cx", curPt.x.toFixed(1));
+      currentDot.setAttribute("cy", curPt.y.toFixed(1));
+      targetDot.setAttribute("cx", tgtPt.x.toFixed(1));
+      targetDot.setAttribute("cy", tgtPt.y.toFixed(1));
+      trackLine.setAttribute("x1", curPt.x.toFixed(1));
+      trackLine.setAttribute("y1", curPt.y.toFixed(1));
+      trackLine.setAttribute("x2", tgtPt.x.toFixed(1));
+      trackLine.setAttribute("y2", tgtPt.y.toFixed(1));
+
+      document.getElementById("panReadout").textContent = `${g.pan.toFixed(1)}° · ${g.pan_us}μs`;
+      document.getElementById("tiltReadout").textContent = `${g.tilt.toFixed(1)}° · ${g.tilt_us}μs`;
+      document.getElementById("dropReadout").textContent = `${g.dropped_frames} 帧`;
+      document.getElementById("sourceTag").textContent = `动作: ${g.current_action || g.last_source}`;
+
+      udpTrackingOn = Boolean(g.udp_tracking_enabled);
+      const utBtn = document.getElementById("udpTrackBtn");
+      if (utBtn) {
+        utBtn.textContent = udpTrackingOn ? "追人：已开启" : "追人：已暂停（点此恢复）";
+        utBtn.className = udpTrackingOn ? "btn-green" : "btn-amber";
+      }
+
+      const stateTag = document.getElementById("gimbalStateTag");
+      if (g.patrolling) {
+        stateTag.textContent = "执行拟人动作中";
+        stateTag.className = "tag tag-amber";
+      } else if (g.enabled) {
+        stateTag.textContent = "PWM 使能中";
+        stateTag.className = "tag tag-green";
+      } else {
+        stateTag.textContent = "已释放力矩";
+        stateTag.className = "tag tag-blue";
+      }
+
+      if (!dragging) {
+        panSlider.value = Math.round(g.target_pan);
+        tiltSlider.value = Math.round(g.target_tilt);
+        panSliderVal.textContent = `${Math.round(g.target_pan)}°`;
+        tiltSliderVal.textContent = `${Math.round(g.target_tilt)}°`;
+      }
+
+      const fs = document.getElementById("feishuStatus");
+      fs.textContent = data.feishu_configured ? "Webhook 已就绪" : "未配置 Webhook";
+      fs.className = data.feishu_configured ? "tag tag-green" : "tag tag-blue";
+
+      const doseStr = JSON.stringify(d);
+      if (doseStr !== lastDoseJson) {
+        lastDoseJson = doseStr;
+        renderPlans(d.plans);
+        renderEvidence(d.logs);
+      }
+    }
+
+    async function refreshAll() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+        if (data.ok) renderStatus(data);
+      } catch (_) {}
+    }
+
+    async function loadSnippet() {
+      try {
+        const res = await fetch("/api/o5-snippet");
+        document.getElementById("o5SnippetBox").textContent = await res.text();
+      } catch (_) {}
+    }
+
+    function copyO5Snippet() {
+      const txt = document.getElementById("o5SnippetBox").textContent;
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(txt).then(() => showToast("已复制 PineDose 完整 O5 Harness 配置 JSON"));
+      }
+    }
+
+    function onCamError() {
+      document.getElementById("liveCamImg").style.display = "none";
+      document.getElementById("camFallback").style.display = "block";
+      const b = document.getElementById("camBadge");
+      b.textContent = "视频流未运行";
+      b.className = "tag tag-blue";
+    }
+
+    function onCamLoad() {
+      document.getElementById("liveCamImg").style.display = "block";
+      document.getElementById("camFallback").style.display = "none";
+      const b = document.getElementById("camBadge");
+      b.textContent = "松果 CAM 实时追踪中";
+      b.className = "tag tag-green";
+    }
+
+    function reloadCamStream() {
+      const img = document.getElementById("liveCamImg");
+      img.style.display = "block";
+      document.getElementById("camFallback").style.display = "none";
+      img.src = `http://10.232.11.200:8091/video?t=${Date.now()}`;
+      async function dumpBlackbox() {
+      showToast("正在冻结导出最近 2 分钟视频帧与全量数据信号...");
+      try {
+        const res = await fetch("http://127.0.0.1:18081/api/blackbox/dump", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: "web-manual-dump" }),
+        });
+        const d = await res.json();
+        if (d.ok) {
+          showToast(`已导出 ${d.frame_count} 帧(${d.span_sec}s) + ${d.signal_count} 条信号 → ${d.dump_dir}`);
+        } else {
+          showToast("黑匣子导出失败");
+        }
+      } catch (e) {
+        showToast("无法连接本机黑匣子服务 (127.0.0.1:18081)");
+      }
+    }
+
+    loadTune();
+    }
+
+    let tuneTimer = null;
+    function syncTuneLabels() {
+      document.getElementById("vKpPan").textContent = document.getElementById("tKpPan").value;
+      document.getElementById("vKpTilt").textContent = document.getElementById("tKpTilt").value;
+      document.getElementById("vSpeed").textContent = `${document.getElementById("tSpeed").value}°/s`;
+      document.getElementById("vDead").textContent = `${document.getElementById("tDead").value}%`;
+    }
+
+    function pushTune() {
+      syncTuneLabels();
+      clearTimeout(tuneTimer);
+      tuneTimer = setTimeout(async () => {
+        const payload = {
+          kp_pan: Number(document.getElementById("tKpPan").value),
+          kp_tilt: Number(document.getElementById("tKpTilt").value),
+          speed_dps: Number(document.getElementById("tSpeed").value),
+          start_deadband: Number(document.getElementById("tDead").value) / 100.0,
+          invert_pan: document.getElementById("tInvPan").checked,
+          invert_tilt: document.getElementById("tInvTilt").checked,
+        };
+        try {
+          await fetch("http://10.232.11.200:8091/api/tune", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+        } catch (_) {}
+      }, 60);
+    }
+
+    function applyTunePreset(mode) {
+      const presets = {
+        gentle:   { kp_pan: 55,  kp_tilt: 45,  speed: 80,  dead: 13 },
+        balanced: { kp_pan: 120, kp_tilt: 110, speed: 120, dead: 12 },
+        fast:     { kp_pan: 175, kp_tilt: 130, speed: 210, dead: 8  },
+      };
+      const p = presets[mode] || presets.balanced;
+      document.getElementById("tKpPan").value = p.kp_pan;
+      document.getElementById("tKpTilt").value = p.kp_tilt;
+      document.getElementById("tSpeed").value = p.speed;
+      document.getElementById("tDead").value = p.dead;
+      pushTune();
+      showToast(`已切换为「${mode === "gentle" ? "温柔防抖" : mode === "fast" ? "极速跟手" : "平衡推荐"}」档`);
+    }
+
+    async function loadTune() {
+      try {
+        const res = await fetch("http://10.232.11.200:8091/api/tune");
+        const data = await res.json();
+        if (data.ok && data.tune) {
+          const t = data.tune;
+          document.getElementById("tKpPan").value = Math.round(t.kp_pan);
+          document.getElementById("tKpTilt").value = Math.round(t.kp_tilt);
+          document.getElementById("tSpeed").value = Math.round(t.speed_dps);
+          document.getElementById("tDead").value = Math.round(t.start_deadband * 100);
+          document.getElementById("tInvPan").checked = Boolean(t.invert_pan);
+          document.getElementById("tInvTilt").checked = Boolean(t.invert_tilt);
+          syncTuneLabels();
+        }
+      } catch (_) {}
+    }
+
+    async function dumpBlackbox() {
+      showToast("正在冻结导出最近 2 分钟视频帧与全量数据信号...");
+      try {
+        const res = await fetch("http://127.0.0.1:18081/api/blackbox/dump", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason: "web-manual-dump" }),
+        });
+        const d = await res.json();
+        if (d.ok) {
+          showToast(`已导出 ${d.frame_count} 帧(${d.span_sec}s) + ${d.signal_count} 条信号 → ${d.dump_dir}`);
+        } else {
+          showToast("黑匣子导出失败");
+        }
+      } catch (e) {
+        showToast("无法连接本机黑匣子服务 (127.0.0.1:18081)");
+      }
+    }
+
+    loadTune();
+
+    async function oneClickDemoPrivacy() {
+      showToast("🎬 启动完整隐私闭环演示：10秒吃药提醒 → 打卡后8秒面壁 → 面壁12秒后自动转身喝水巡检 → 再面壁！");
+      await fetch("/api/dose/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      await fetch("/api/reminder/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ guard_mode: "privacy_patrol", auto_privacy_delay_sec: 8 }) });
+      await fetch("/api/reminder/schedule_in", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seconds: 10, category: "medicine", chain_water_after_privacy_sec: 12 }) });
+      refreshAll();
+    }
+
+    async function oneClickDemoCompanion() {
+      showToast("🎬 启动「全天伴随模式」一键演示：转回正面 + 开启嘴手追踪 + 清空记录，随时可测错药/吃药/喝水！");
+      await fetch("/api/dose/reset", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      await fetch("/api/reminder/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ guard_mode: "companion" }) });
+      refreshAll();
+    }
+
+    async function setGuardMode(mode) {
+      const res = await fetch("/api/reminder/mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ guard_mode: mode }),
+      });
+      const d = await res.json();
+      showToast(d.message || "已切换守护模式");
+      refreshAll();
+    }
+
+    async function scheduleReminderIn(sec, category = "medicine") {
+      const res = await fetch("/api/reminder/schedule_in", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seconds: sec, category }),
+      });
+      const d = await res.json();
+      showToast(d.message || `已设定 ${sec} 秒后到点提醒`);
+    }
+
+    async function triggerReminderNow(personPresent) {
+      const body = personPresent === null ? {} : { person_present: personPresent };
+      const res = await fetch("/api/reminder/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await res.json();
+      showToast(d.message || "已触发到点提醒");
+    }
+
+    async function dismissReminderNow() {
+      const res = await fetch("/api/reminder/dismiss", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const d = await res.json();
+      showToast(d.message || "已暂停提醒");
+    }
+
+    loadSnippet();
+    refreshAll();
+    setInterval(refreshAll, 250);
+  </script>
+</body>
+</html>

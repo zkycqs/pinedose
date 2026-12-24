@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.env
+.env.*
+*.db
+data/
+last_pose.json
+voice_cache/
+blackbox/
+clone_ref_audio.dat
+*.log
+med_refs/
+snapshots/

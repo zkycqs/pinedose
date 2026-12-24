@@ -1,0 +1,13 @@
+[Unit]
+Description=PineDose RK3568 Unified Gimbal & Reminder Server (:8080 / UDP :8081)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/cat/pinesentry_server
+ExecStart=/usr/bin/python3 -u /home/cat/pinesentry_server/server.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

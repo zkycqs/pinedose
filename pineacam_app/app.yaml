@@ -1,0 +1,13 @@
+id: pinedose_tracker
+name: PineDose Tracker
+name[zh]: PineDose 追踪
+version: 1.0.0
+icon: icon.png
+author: PineDose
+desc: 0-Token AX630C NPU 360-deg head & pose tracker with UDP gimbal output
+desc[zh]: 端侧 0-Token NPU 360度人脸骨骼追踪与云台 UDP 输出
+files:
+  - app.yaml
+  - main.py
+  - tracker_core.py
+  - icon.png

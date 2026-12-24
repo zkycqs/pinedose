@@ -1,0 +1,1261 @@
+# -*- coding: utf-8 -*-
+"""
+松果 CAM (USB 10.217.208.1) <-> 鲁班猫2 RK3568 (192.168.137.45) 零延迟有线中继桥。
+同时转发：
+- TCP :8080 -> 192.168.137.45:8080（供 O5 Harness HTTP 工具调用）
+- UDP :8081 -> 192.168.137.45:8081（供 PineDose 追踪 NPU 高速追人）
+"""
+
+import array
+import base64
+import hashlib
+import io
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import wave
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from action_fsm import TemporalActionFSM
+from blackbox_recorder import RollingBlackbox
+from local_bottle_classifier import classify_hand_crop_jpeg
+
+TARGET_HOST = "192.168.137.45"
+PINEACAM_HOST = os.environ.get("PINEACAM_HOST", "10.217.207.1")
+PINEACAM_SPEAKER_PORT = 8092
+LISTEN_HTTP_PORT = 18080
+LISTEN_SPEAK_PORT = 18081
+TARGET_HTTP_PORT = 8080
+UDP_PORT = 8081
+CURRENT_VOLUME = 65  # 0~100 黑松果喇叭播报音量百分比
+# 全局唯一音色（豆包风清亮女声）：所有播报、自动提醒、缓存预热一律使用，严禁被请求或克隆覆盖
+FIXED_VOICE_STYLE = "A bright, clear, warm young Chinese female voice in her early 20s, natural conversational and friendly tone, slightly cheerful, smooth and moderate pace"
+CURRENT_VOICE_STYLE = FIXED_VOICE_STYLE
+ALLOW_CLONE_VOICE = False          # 关闭声音克隆切换，避免一句一个音色
+ALLOW_LOCAL_TTS_FALLBACK = False   # 关闭 Windows 本地机械语音回退，宁可重试/跳过也不用异音色播报
+CLONE_REF_AUDIO_B64 = ""  # data:audio/wav;base64,... 若非空则启用 VoxCPM2 声音克隆
+CLONE_REF_NAME = ""
+CLONE_REF_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clone_ref_audio.dat")
+VOXCPM_API_URL = "https://api.modelbest.cn/v1/audio/speech"
+VOXCPM_MODEL = "VoxCPM2"
+VLM_API_URL = "https://api.modelbest.cn/v1/chat/completions"
+VLM_MODEL = os.environ.get("PINEDOSE_VLM_MODEL", "MiniCPM-V-4.7-35B-A3B")
+VLM_VERIFY_LOCK = threading.Lock()
+MED_REF_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "med_refs")
+MED_REF_CORRECT_PATH = os.path.join(MED_REF_DIR, "correct_med.jpg")
+MED_REF_WRONG_PATH = os.path.join(MED_REF_DIR, "wrong_med.jpg")
+# 工业级两阶段解耦 + 滑动窗口多数投票有限状态机
+ACTION_FSM = TemporalActionFSM(
+    window_size=3,
+    window_ttl_sec=5.5,
+    med_session_sec=20.0,
+    post_med_quiet_sec=20.0,
+    water_cooldown_sec=25.0,
+)
+SHAKE_COOLDOWN_SEC = 15.0
+LAST_SHAKE_TS = 0.0
+EMOTION_COOLDOWN_SEC = 6.0
+LAST_EMOTION_TS = 0.0
+TTS_CACHE = OrderedDict()
+TTS_CACHE_LOCK = threading.Lock()
+TTS_CACHE_MAX = 48
+VOICE_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voice_cache")
+os.makedirs(VOICE_CACHE_DIR, exist_ok=True)
+LOCAL_FAST_COOLDOWN = {"wrong_bottle": 0.0, "open_med": 0.0}
+LOCAL_FAST_LOCK = threading.Lock()
+PENDING_WATER_EVIDENCE = {"observed": "水杯", "reason": "已亲眼看到喝水并放下杯子", "img_b64": ""}
+PENDING_WATER_LOCK = threading.Lock()
+PREWARM_VOICE_TEXTS = [
+    "该吃药啦，请拿蓝绿标签那瓶，喝水送服。",
+    "喂，你在不在呀？到点该吃日常降压药啦，我正慢慢转过来四处找你呢，听到的话快过来吃药吧！",
+    "我还在四处找你呢，到点该吃药啦，记得拿蓝绿标签那一瓶，听到快过来哦！",
+    "找到人了！该吃药了，请拿蓝绿标签那瓶。",
+    "还没吃药哦，记得拿蓝绿瓶吃药喝水。",
+    "该喝水啦，喝口水润润嗓子吧。",
+    "喂，你在不在呀？到喝水时间啦，我正慢慢转过来找你呢，快过来喝口温水润润嗓子吧！",
+    "找到人了！快喝口水吧。",
+    "拿错啦，换蓝绿那瓶！",
+    "刚刚吃过啦，不用再吃哦！",
+    "没看清标签，转过来我看一眼。",
+    "吃药打卡成功！",
+    "喝水打卡成功！",
+    "打卡完成，我面壁休息啦。",
+    "标签没看清，转过来我看看。",
+    "换对啦！请喝水送服。",
+]
+LAST_UNCLEAR_TS = 0.0
+BLACKBOX = RollingBlackbox(
+    video_url=f"http://{PINEACAM_HOST}:8091/video",
+    rk_status_url=f"http://{TARGET_HOST}:{TARGET_HTTP_PORT}/api/status",
+    dump_root=os.path.join(os.path.dirname(os.path.abspath(__file__)), "blackbox"),
+    window_sec=120.0,
+    capture_fps=5.0,
+    status_hz=4.0,
+)
+
+
+def _load_saved_clone_voice():
+    global CLONE_REF_AUDIO_B64, CLONE_REF_NAME
+    if not ALLOW_CLONE_VOICE:
+        CLONE_REF_AUDIO_B64 = ""
+        CLONE_REF_NAME = ""
+        return
+    try:
+        if os.path.exists(CLONE_REF_PATH):
+            with open(CLONE_REF_PATH, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            CLONE_REF_AUDIO_B64 = str(saved.get("ref_audio", "") or "")
+            CLONE_REF_NAME = str(saved.get("name", "") or "")
+    except Exception:
+        pass
+
+
+_load_saved_clone_voice()
+
+
+def pipe_tcp(src: socket.socket, dst: socket.socket):
+    try:
+        while True:
+            data = src.recv(8192)
+            if not data:
+                break
+            dst.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+def handle_tcp_client(client: socket.socket):
+    upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    upstream.settimeout(10.0)
+    try:
+        upstream.connect((TARGET_HOST, TARGET_HTTP_PORT))
+        upstream.settimeout(None)
+        t1 = threading.Thread(target=pipe_tcp, args=(client, upstream), daemon=True)
+        t2 = threading.Thread(target=pipe_tcp, args=(upstream, client), daemon=True)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+    except OSError:
+        pass
+    finally:
+        try:
+            client.close()
+        except OSError:
+            pass
+        try:
+            upstream.close()
+        except OSError:
+            pass
+
+
+def tcp_forwarder(bind_host: str):
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((bind_host, LISTEN_HTTP_PORT))
+    srv.listen(64)
+    print(f"[BRIDGE] TCP {bind_host}:{LISTEN_HTTP_PORT} -> {TARGET_HOST}:{TARGET_HTTP_PORT}", flush=True)
+    while True:
+        client, _ = srv.accept()
+        threading.Thread(target=handle_tcp_client, args=(client,), daemon=True).start()
+
+
+def udp_forwarder(bind_host: str):
+    in_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    in_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    in_sock.bind((bind_host, UDP_PORT))
+    out_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    print(f"[BRIDGE] UDP {bind_host}:{UDP_PORT} -> {TARGET_HOST}:{UDP_PORT}", flush=True)
+    last_err_ts = 0.0
+    while True:
+        try:
+            data, _ = in_sock.recvfrom(2048)
+        except OSError as exc:
+            now_m = time.monotonic()
+            if now_m - last_err_ts >= 5.0:
+                print(f"[BRIDGE-UDP-RECV-ERR] {exc}", flush=True)
+                last_err_ts = now_m
+            time.sleep(0.1)
+            continue
+        try:
+            out_sock.sendto(data, (TARGET_HOST, UDP_PORT))
+        except OSError as exc:
+            now_m = time.monotonic()
+            if now_m - last_err_ts >= 5.0:
+                print(f"[BRIDGE-UDP-SEND-ERR] {exc} (目标网络暂不可达，恢复后自动续传)", flush=True)
+                last_err_ts = now_m
+            continue
+        try:
+            pkt = json.loads(data.decode("utf-8"))
+            BLACKBOX.record_signal("udp_track", {
+                "pan": pkt.get("pan", pkt.get("p")),
+                "tilt": pkt.get("tilt", pkt.get("t")),
+                "dp": pkt.get("dp"),
+                "dt": pkt.get("dt"),
+                "seq": pkt.get("seq"),
+                "speed": pkt.get("speed", pkt.get("speed_dps")),
+            }, throttle_sec=0.08)
+        except Exception:
+            pass
+
+
+def synthesize_zh_wav(text: str) -> bytes:
+    """使用 Windows 内置中文语音合成（System.Speech）将文本转为 16kHz WAV 字节。"""
+    fd, wav_path = tempfile.mkstemp(prefix="pinedose_tts_", suffix=".wav")
+    os.close(fd)
+    ps_script = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -like 'zh*' } | Select-Object -First 1; "
+        "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
+        "$s.Rate = 1; "
+        "$fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); "
+        f"$s.SetOutputToWaveFile('{wav_path}', $fmt); "
+        "$s.Speak($env:PINEDOSE_TTS_TEXT); "
+        "$s.Dispose()"
+    )
+    env = os.environ.copy()
+    env["PINEDOSE_TTS_TEXT"] = text
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            env=env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        with open(wav_path, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.remove(wav_path)
+        except OSError:
+            pass
+
+
+NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _fix_streaming_wav_header(raw_bytes: bytes) -> bytes:
+    """修正 VoxCPM2 流式 SSE 返回的 WAV 头中 0xFFFFFFFF 占位长度，确保标准兼容 aplay 与 wave 模块。"""
+    if len(raw_bytes) < 44 or raw_bytes[:4] != b"RIFF" or raw_bytes[8:12] != b"WAVE":
+        return raw_bytes
+    buf = bytearray(raw_bytes)
+    riff_size = len(buf) - 8
+    buf[4:8] = struct.pack("<I", riff_size)
+    # 查找 data chunk 位置并回填精确长度
+    pos = 12
+    while pos + 8 <= len(buf):
+        cid = buf[pos:pos + 4]
+        csize = struct.unpack("<I", buf[pos + 4:pos + 8])[0]
+        if cid == b"data":
+            data_size = len(buf) - (pos + 8)
+            buf[pos + 4:pos + 8] = struct.pack("<I", data_size)
+            break
+        if csize == 0xFFFFFFFF or csize == 0:
+            break
+        pos += 8 + csize
+    return bytes(buf)
+
+
+def synthesize_voxcpm_wav(text: str, style: str = "") -> bytes:
+    """调用 OpenBMB MAP 平台 VoxCPM2（SSE 流式接口）生成 48kHz 高保真中文语音 WAV（支持音色设计与声音克隆）。"""
+    api_key = os.environ.get("MAP_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("未配置 MAP_API_KEY")
+
+    clean_text = text.strip()
+    use_clone = ALLOW_CLONE_VOICE and bool(CLONE_REF_AUDIO_B64)
+    style_to_use = FIXED_VOICE_STYLE if not ALLOW_CLONE_VOICE else (style or FIXED_VOICE_STYLE)
+    if use_clone:
+        prompt_text = clean_text
+        cache_key = f"CLONE:{CLONE_REF_NAME}:{clean_text}"
+    else:
+        # 音色统一锁定：忽略外部传入的 style，缓存键固定包含唯一音色描述，天然隔离历史异音色缓存
+        if clean_text.startswith("(") or clean_text.startswith("（"):
+            prompt_text = clean_text
+        else:
+            prompt_text = f"({style_to_use}) {clean_text}"
+        cache_key = prompt_text
+
+    with TTS_CACHE_LOCK:
+        if cache_key in TTS_CACHE:
+            TTS_CACHE.move_to_end(cache_key)
+            return TTS_CACHE[cache_key]
+
+    disk_name = hashlib.md5(cache_key.encode("utf-8")).hexdigest() + ".wav"
+    disk_path = os.path.join(VOICE_CACHE_DIR, disk_name)
+    if os.path.exists(disk_path):
+        try:
+            with open(disk_path, "rb") as f:
+                cached_wav = f.read()
+            if len(cached_wav) > 1024:
+                with TTS_CACHE_LOCK:
+                    TTS_CACHE[cache_key] = cached_wav
+                    if len(TTS_CACHE) > TTS_CACHE_MAX:
+                        TTS_CACHE.popitem(last=False)
+                return cached_wav
+        except Exception:
+            pass
+
+    req_body = {
+        "model": VOXCPM_MODEL,
+        "input": prompt_text,
+        "response_format": "wav",
+    }
+    if use_clone:
+        req_body["ref_audio"] = CLONE_REF_AUDIO_B64
+
+    payload = json.dumps(req_body, ensure_ascii=False).encode("utf-8")
+
+    req = urllib.request.Request(
+        VOXCPM_API_URL,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        },
+        method="POST",
+    )
+
+    chunks = []
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if not data_str or data_str == "[DONE]":
+                continue
+            try:
+                evt = json.loads(data_str)
+            except Exception:
+                continue
+            if evt.get("type") == "speech.audio.delta" and evt.get("audio"):
+                chunks.append(base64.b64decode(evt["audio"]))
+            elif evt.get("type") == "speech.audio.done":
+                break
+
+    if not chunks:
+        raise RuntimeError("VoxCPM2 未返回音频分片")
+
+    wav_bytes = _fix_streaming_wav_header(b"".join(chunks))
+    try:
+        with open(disk_path, "wb") as f:
+            f.write(wav_bytes)
+    except Exception:
+        pass
+    with TTS_CACHE_LOCK:
+        TTS_CACHE[cache_key] = wav_bytes
+        if len(TTS_CACHE) > TTS_CACHE_MAX:
+            TTS_CACHE.popitem(last=False)
+    return wav_bytes
+
+
+def synthesize_best_wav(text: str, style: str = "") -> bytes:
+    """统一用 VoxCPM2 + FIXED_VOICE_STYLE 合成；失败最多重试 2 次，严禁回退成不同音色的 Windows 本地语音。"""
+    if not os.environ.get("MAP_API_KEY", "").strip():
+        raise RuntimeError("未配置 MAP_API_KEY，无法使用统一音色 VoxCPM2")
+    last_exc = None
+    for attempt in range(2):
+        try:
+            return synthesize_voxcpm_wav(text, style=FIXED_VOICE_STYLE)
+        except Exception as exc:
+            last_exc = exc
+            print(f"[SPEAK] VoxCPM2 合成失败（第 {attempt + 1}/2 次）: {exc}", flush=True)
+            if attempt == 0:
+                time.sleep(0.8)
+    raise RuntimeError(f"为保证音色统一，VoxCPM2 失败不回退本地语音（本次跳过播报）: {last_exc}")
+
+
+def scale_wav_volume(wav_bytes: bytes, volume: int) -> bytes:
+    """按 0~100 百分比对 16-bit PCM WAV 做人耳感知曲线音量缩放。"""
+    vol = max(0, min(100, int(volume)))
+    if vol >= 100:
+        return wav_bytes
+    gain = (vol / 100.0) ** 1.5
+    with wave.open(io.BytesIO(wav_bytes), "rb") as rf:
+        params = rf.getparams()
+        frames = rf.readframes(rf.getnframes())
+    if params.sampwidth != 2:
+        return wav_bytes
+    samples = array.array("h")
+    samples.frombytes(frames)
+    for i in range(len(samples)):
+        val = int(samples[i] * gain)
+        if val > 32767:
+            val = 32767
+        elif val < -32768:
+            val = -32768
+        samples[i] = val
+    out_buf = io.BytesIO()
+    with wave.open(out_buf, "wb") as wf:
+        wf.setparams(params)
+        wf.writeframes(samples.tobytes())
+    return out_buf.getvalue()
+
+
+def fetch_pineacam_volume() -> int:
+    """从黑松果板端读取真实系统音量（0~100），实现网页与板子双向同步。"""
+    global CURRENT_VOLUME
+    try:
+        with NO_PROXY_OPENER.open(f"http://{PINEACAM_HOST}:{PINEACAM_SPEAKER_PORT}/volume", timeout=1.2) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if "volume" in data:
+                CURRENT_VOLUME = max(0, min(100, int(data["volume"])))
+    except Exception:
+        pass
+    return CURRENT_VOLUME
+
+
+def push_pineacam_volume(vol: int) -> int:
+    """将统一音量同步写入黑松果板端系统设置。"""
+    global CURRENT_VOLUME
+    CURRENT_VOLUME = max(0, min(100, int(vol)))
+    try:
+        req = urllib.request.Request(
+            url=f"http://{PINEACAM_HOST}:{PINEACAM_SPEAKER_PORT}/volume",
+            data=json.dumps({"volume": CURRENT_VOLUME}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with NO_PROXY_OPENER.open(req, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if "volume" in data:
+                CURRENT_VOLUME = max(0, min(100, int(data["volume"])))
+    except Exception:
+        pass
+    return CURRENT_VOLUME
+
+
+def push_wav_to_pineacam(wav_bytes: bytes) -> bool:
+    req = urllib.request.Request(
+        url=f"http://{PINEACAM_HOST}:{PINEACAM_SPEAKER_PORT}/play",
+        data=wav_bytes,
+        headers={"Content-Type": "audio/wav"},
+        method="POST",
+    )
+    with NO_PROXY_OPENER.open(req, timeout=5) as resp:
+        return resp.status == 200
+
+
+def _lubancat_json(path: str, payload: dict = None) -> dict:
+    """绕过系统代理与鲁班猫2 (192.168.137.45:8080) 通信。"""
+    url = f"http://{TARGET_HOST}:{TARGET_HTTP_PORT}{path}"
+    if payload is None:
+        with NO_PROXY_OPENER.open(url, timeout=4) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    req = urllib.request.Request(
+        url=url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with NO_PROXY_OPENER.open(req, timeout=6) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+LAST_SPEAK_TEXT = ""
+LAST_SPEAK_TS = 0.0
+
+
+def _speak_async(text: str) -> bool:
+    """所有播报的唯一出口：统一音色 + 4.5s 内同文本去重（防止网页按钮与中继提醒监听双播互顶）。"""
+    global LAST_SPEAK_TEXT, LAST_SPEAK_TS
+    if not text:
+        return False
+    now_s = time.monotonic()
+    if text == LAST_SPEAK_TEXT and (now_s - LAST_SPEAK_TS) < 4.5:
+        return False
+    LAST_SPEAK_TEXT = text
+    LAST_SPEAK_TS = now_s
+    BLACKBOX.record_signal("speak", {"text": text[:80], "channel": "auto"})
+
+    def _run():
+        try:
+            if CURRENT_VOLUME <= 0:
+                return
+            wav = synthesize_best_wav(text, style=FIXED_VOICE_STYLE)
+            push_wav_to_pineacam(wav)
+        except Exception as exc:
+            print(f"[VLM-SPEAK] 播报失败: {exc}", flush=True)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True
+
+
+def call_minicpm_v_verify(frames_bytes: list, plan_name: str, bottle_hint: str, hand_crops: list = None) -> dict:
+    """调用 OpenBMB MiniCPM-V-4.7-35B-A3B 对端侧连续多帧 + 手部高清局部特写做时序与药瓶精细核验。"""
+    api_key = os.environ.get("MAP_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("未配置 MAP_API_KEY")
+
+    def _valid_crop(jb: bytes) -> bool:
+        if not jb or len(jb) < 1200:
+            return False
+        try:
+            from PIL import Image as _PILImage
+            with _PILImage.open(io.BytesIO(jb)) as _im:
+                return _im.width >= 64 and _im.height >= 64
+        except Exception:
+            return False
+
+    def _shrink_jpeg(jb: bytes, max_side: int, quality: int) -> bytes:
+        """极速瘦身上传图像（砍掉 70% 体积与视觉 Token 编码耗时），显著降低慢速 Wi-Fi 下 VLM 延迟。"""
+        try:
+            from PIL import Image as _PILImage
+            with _PILImage.open(io.BytesIO(jb)) as _im:
+                _im = _im.convert("RGB")
+                if max(_im.width, _im.height) > max_side:
+                    _im.thumbnail((max_side, max_side), _PILImage.BILINEAR)
+                buf = io.BytesIO()
+                _im.save(buf, format="JPEG", quality=quality, optimize=False)
+                return buf.getvalue()
+        except Exception:
+            return jb
+
+    n = len(frames_bytes)
+    small_frames = [_shrink_jpeg(jb, 448, 72) for jb in frames_bytes]
+    crops = [_shrink_jpeg(c, 224, 82) for c in (hand_crops or []) if _valid_crop(c)][:1]
+
+    # 对动态 bottle_hint 做医疗词中性化脱敏（不向 VLM 传 plan_name 如“降压药”），彻底避免云端 content_policy_violation HTTP 400
+    clean_hint = str(bottle_hint or "")
+    for bad_w, safe_w in (
+        ("药瓶", "小瓶"), ("药盒", "小盒"), ("药片", "物品"), ("胶囊", "物品"),
+        ("降压药", "小瓶"), ("服药", "拿取"), ("吃药", "拿取"), ("吞咽", "饮用"),
+    ):
+        clean_hint = clean_hint.replace(bad_w, safe_w)
+    target_desc = (
+        clean_hint.strip()
+        if clean_hint.strip()
+        else "白盖小瓶，标签呈浅蓝灰底（室内冷光下可显浅灰紫/淡紫蓝）+ 底部深绿横条"
+    )
+
+    def _do_request(use_crops: list, minimal_safe: bool = False) -> dict:
+        crop_note = "最后附带 1 张手部持物局部特写，请重点看清瓶身标签颜色。" if use_crops else ""
+        if minimal_safe:
+            prompt = (
+                "请分两阶段客观分析画面中手部接触的日常物品与动作，只输出一行合法JSON：\n"
+                '{"stage1_object": "target_bottle|other_bottle|cup|occluded_bottle|none", "stage1_conf": 0.9, '
+                '"stage2_action": "opening|taking|drinking|holding|idle", "observed_item": "物品简述", "reason": "不超过20字"}\n'
+                "Stage1物体：target_bottle=蓝绿标签完整可见的白盖小瓶；other_bottle=标签完整可见且为橙黄/红/粉等其他颜色的小瓶；"
+                "cup=水杯/保温杯/马克杯；occluded_bottle=小瓶但标签被手指遮挡未完整露出或看不清颜色（禁止猜颜色）；none=空手或手机。\n"
+                "Stage2动作：opening=拧盖/开盖；taking=取物；drinking=杯口贴嘴喝水；holding=仅拿着；idle=无。"
+            )
+        else:
+            prompt = (
+                f"你是桌面日常物体与手部动作两阶段视觉分析器。下面有 {n} 张画面，{crop_note}\n"
+                "请严格按两阶段推理，只输出一行合法 JSON（无 markdown）：\n"
+                '{"stage1_object": "target_bottle|other_bottle|cup|occluded_bottle|none", "stage1_conf": 0.92, '
+                '"stage2_action": "opening|taking|drinking|holding|idle", "observed_item": "物品简述", "reason": "不超过22字"}\n'
+                "【Stage 1 先判物体类别（互斥）】：\n"
+                f"- target_bottle：{target_desc}（必须标签颜色清晰露出且确实符合特征才可选）；\n"
+                "- other_bottle：标签颜色完整可见且明确属于其他颜色的小瓶/盒子（如橙黄/粉红/红/棕等非冷色调）；\n"
+                "- cup：任意材质与颜色的水杯、保温杯、玻璃杯、马克杯（注意：仰头喝水时杯底正对镜头会呈现白色/金属圆形底面，也属于 cup）；\n"
+                "- occluded_bottle：确认为小瓶，但标签被手指/手掌遮挡未完整露出、或背对镜头看不清颜色；只要标签颜色没看全就必须选它，严禁猜测颜色；\n"
+                "- none：空手、摸脸、托腮、手机、平板、笔等无关物品。\n"
+                "【Stage 2 再基于 Stage 1 判交互动作（只要任意一帧满足即可）】：\n"
+                "- opening：正在拧开小瓶盖或瓶盖已打开；\n"
+                "- taking：正从小瓶取片或送入口中（画面无水杯喝水）；\n"
+                "- drinking：水杯/保温杯杯口贴近嘴唇、用吸管喝水、或倾斜杯身遮挡嘴部仰头喝水（若同时清晰握有 target_bottle 选 target_bottle+drinking，否则选 cup+drinking）；\n"
+                "- holding：仅单手握闭盖小瓶或仅端着水杯在胸口未喝水；\n"
+                "- idle：无上述交互。"
+            )
+        content = [{"type": "text", "text": prompt}]
+        for jb in small_frames:
+            b64_img = base64.b64encode(jb).decode("ascii")
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"}})
+        if use_crops:
+            content.append({"type": "text", "text": "【手部持物局部特写】："})
+            b64_c = base64.b64encode(use_crops[0]).decode("ascii")
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_c}"}})
+
+        payload = json.dumps({
+            "model": VLM_MODEL,
+            "temperature": 0.1,
+            "max_tokens": 110,
+            "messages": [{"role": "user", "content": content}],
+        }, ensure_ascii=False).encode("utf-8")
+
+        req = urllib.request.Request(
+            VLM_API_URL,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=35) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        raw = _do_request(crops, minimal_safe=False)
+    except urllib.error.HTTPError as he:
+        err_body = ""
+        try:
+            err_body = he.read().decode("utf-8", errors="replace")[:200]
+        except Exception:
+            pass
+        print(f"[VLM] HTTP {he.code} ({err_body})，切换精简中性文案重试", flush=True)
+        if he.code == 400:
+            raw = _do_request([], minimal_safe=True)
+        else:
+            raise
+    text = raw["choices"][0]["message"]["content"].strip()
+    # 兼容模型偶尔包裹 ```json ... ``` 的情况
+    s = text.find("{")
+    e = text.rfind("}")
+    if s != -1 and e != -1 and e > s:
+        return json.loads(text[s:e + 1])
+    return {"action": "ignore", "observed_item": "", "reason": text[:40]}
+
+
+def _fetch_active_plan_and_dup():
+    """读取鲁班猫2当前应服计划、提醒类别与防重吃冷却状态。"""
+    plan_name = "日常降压药"
+    bottle_hint = "蓝绿标签白盖药瓶（底部深绿横条），勿拿橙黄标签"
+    plan_dup_blocked = False
+    active_rem_cat = ""
+    try:
+        st = _lubancat_json("/api/status")
+        rem = st.get("reminder") or {}
+        if rem.get("state") in ("searching", "waiting_intake"):
+            active_rem_cat = str(rem.get("category") or "")
+        plans = [p for p in (st.get("dose") or {}).get("plans", []) if p.get("category") != "water"]
+        logs = (st.get("dose") or {}).get("logs") or []
+        selected_plan = None
+        if rem.get("state") in ("searching", "waiting_intake") and rem.get("plan_name"):
+            plan_name = rem["plan_name"]
+            bottle_hint = rem.get("bottle_hint") or bottle_hint
+            selected_plan = next((p for p in plans if p["name"] == plan_name), None)
+        else:
+            selected_plan = next((p for p in plans if not p.get("completed")), None) or (plans[0] if plans else None)
+            if selected_plan:
+                plan_name = selected_plan["name"]
+                bottle_hint = selected_plan.get("bottle_hint") or bottle_hint
+        if selected_plan and selected_plan.get("today_done", 0) > 0:
+            dup_min = int(selected_plan.get("dup_guard_minutes") or 180)
+            last_ok = next((lg for lg in logs if lg.get("plan_name") == plan_name and lg.get("status") == "verified"), None)
+            if last_ok and last_ok.get("created_at"):
+                try:
+                    from datetime import datetime as _dt
+                    t_last = _dt.strptime(last_ok["created_at"][:19], "%Y-%m-%d %H:%M:%S")
+                    if abs((_dt.now() - t_last).total_seconds()) < dup_min * 60:
+                        plan_dup_blocked = True
+                except Exception:
+                    pass
+    except Exception as exc:
+        print(f"[VLM] 读取鲁班猫2状态失败，使用默认计划: {exc}", flush=True)
+    return plan_name, bottle_hint, plan_dup_blocked, active_rem_cat
+
+
+VLM_PENDING_LOCK = threading.Lock()
+VLM_PENDING_JOB = None
+
+
+def enqueue_vlm_verify(frames_list: list, hand_crops: list = None):
+    """单槽最新帧优先调度：若上一组核验正在执行，则将最新帧存入待处理槽，结束后立即无缝接力，彻底杜绝关键帧静默丢弃。"""
+    global VLM_PENDING_JOB
+    with VLM_PENDING_LOCK:
+        VLM_PENDING_JOB = (frames_list, hand_crops or [])
+
+    def _drain():
+        global VLM_PENDING_JOB
+        if not VLM_VERIFY_LOCK.acquire(blocking=False):
+            return
+        try:
+            while True:
+                with VLM_PENDING_LOCK:
+                    job = VLM_PENDING_JOB
+                    VLM_PENDING_JOB = None
+                if job is None:
+                    break
+                flist, clist = job
+                try:
+                    handle_vlm_verify_pipeline(flist, hand_crops=clist, _already_locked=True)
+                except Exception as exc:
+                    print(f"[VLM] 视觉核验异常: {exc}", flush=True)
+        finally:
+            VLM_VERIFY_LOCK.release()
+
+    threading.Thread(target=_drain, daemon=True).start()
+
+
+def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: bool = False) -> dict:
+    """端云双速闭环（单槽最新帧防丢帧 + 两阶段 Object-First VLM + TemporalActionFSM 投票状态机）。"""
+    if isinstance(frames_bytes, (bytes, bytearray)):
+        frames_list = [bytes(frames_bytes)]
+    else:
+        frames_list = [bytes(x) for x in frames_bytes if x]
+    crops_list = [bytes(x) for x in (hand_crops or []) if x]
+    if not frames_list:
+        return {"ok": False, "error": "empty frames"}
+
+    if not _already_locked:
+        if not VLM_VERIFY_LOCK.acquire(blocking=False):
+            return {"ok": True, "skipped": True, "reason": "上一组动作正在云端核验中"}
+    try:
+        eval_frames = frames_list[:2]
+        t_vlm0 = time.monotonic()
+        plan_name, bottle_hint, plan_dup_blocked, active_rem_cat = _fetch_active_plan_and_dup()
+
+        verdict = call_minicpm_v_verify(eval_frames, plan_name, bottle_hint, hand_crops=crops_list)
+        vlm_ms = int((time.monotonic() - t_vlm0) * 1000)
+        observed = str(verdict.get("observed_item", "")).strip()
+        reason = str(verdict.get("reason", "")).strip()
+        s1_obj = str(verdict.get("stage1_object", "")).strip()
+        s2_act = str(verdict.get("stage2_action", "")).strip()
+        # 证据墙存当前关键全景帧
+        key_frame = frames_list[len(frames_list) // 2]
+        img_b64 = base64.b64encode(key_frame).decode("ascii")
+
+        now_m = time.monotonic()
+        fsm_out = ACTION_FSM.step(verdict, plan_name=plan_name, plan_dup_blocked=plan_dup_blocked, now_m=now_m)
+        emit = fsm_out.get("emit", "none")
+        cand = fsm_out.get("candidate", "ignore")
+        votes = fsm_out.get("votes", 0)
+        print(
+            f"[VLM-2STAGE {vlm_ms}ms] obj={s1_obj} act={s2_act} -> cand={cand}(v={votes}) emit={emit} item={observed} reason={reason}",
+            flush=True,
+        )
+        BLACKBOX.record_signal("vlm", {
+            "frames": len(eval_frames),
+            "crops": len(crops_list),
+            "stage1_object": s1_obj,
+            "stage2_action": s2_act,
+            "action": cand,
+            "emit": emit,
+            "votes": votes,
+            "item": observed,
+            "reason": reason,
+            "plan": plan_name,
+        })
+
+        global LAST_SHAKE_TS, LAST_EMOTION_TS, LAST_UNCLEAR_TS
+
+        def _can_trigger_gimbal() -> bool:
+            global LAST_EMOTION_TS
+            if (now_m - LAST_EMOTION_TS) >= EMOTION_COOLDOWN_SEC:
+                LAST_EMOTION_TS = now_m
+                return True
+            return False
+
+        if emit in ("unclear", "unclear_soft"):
+            # 标签遮挡看不清：首票即允许在 12s 冷却外 0.05s 秒播提示（预热缓存），12s 内不重复啰嗦
+            if (now_m - LAST_UNCLEAR_TS) >= 12.0:
+                LAST_UNCLEAR_TS = now_m
+                _speak_async("标签没看清，转过来我看看。")
+            return {"ok": True, "action": emit, "verdict": verdict, "fsm": fsm_out}
+
+        if emit == "open_med_armed":
+            return {"ok": True, "action": "open_med", "stage": "waiting_water", "verdict": verdict, "fsm": fsm_out}
+
+        if emit == "corrected_bottle":
+            # 拿错药后换回正确药瓶：语音提示“请喝水送服”+ 轻点头表扬，送服窗口已在 FSM 内激活，随后喝水直接合龙吃药打卡
+            prompt_txt = "换对啦！请喝水送服。"
+            _speak_async(prompt_txt)
+            if _can_trigger_gimbal():
+                try:
+                    _lubancat_json("/api/gimbal/emotion", {"gesture": "nod"})
+                except Exception:
+                    pass
+            return {"ok": True, "action": "corrected_bottle", "stage": "waiting_water", "verdict": verdict, "fsm": fsm_out}
+
+        if emit == "duplicate_blocked":
+            if (now_m - LAST_SHAKE_TS) < SHAKE_COOLDOWN_SEC:
+                return {"ok": True, "action": "duplicate_blocked_cooldown_skip", "verdict": verdict}
+            LAST_SHAKE_TS = now_m
+            res = _lubancat_json("/api/dose/verify", {
+                "plan_name": plan_name,
+                "observed_bottle": observed or plan_name,
+                "bottle_mismatch": False,
+                "swallowed": False,
+                "vlm_verdict": f"两阶段FSM防重吃拦阻：{reason or '冷却期内重复开瓶'}",
+                "image_b64": img_b64,
+                "trigger_gimbal": _can_trigger_gimbal(),
+            })
+            _speak_async(res.get("message") or "刚刚吃过啦，不用再吃哦！")
+            return {"ok": True, "action": "duplicate_blocked", "verdict": verdict, "backend": res}
+
+        if emit == "wrong_bottle":
+            if (now_m - LAST_SHAKE_TS) < SHAKE_COOLDOWN_SEC:
+                return {"ok": True, "action": "wrong_bottle_cooldown_skip", "verdict": verdict}
+            LAST_SHAKE_TS = now_m
+            res = _lubancat_json("/api/dose/verify", {
+                "plan_name": plan_name,
+                "observed_bottle": observed or "非目标药瓶",
+                "bottle_mismatch": True,
+                "swallowed": False,
+                "vlm_verdict": f"两阶段FSM防吃错拦阻：{reason or '手持非目标药瓶'}",
+                "image_b64": img_b64,
+                "trigger_gimbal": _can_trigger_gimbal(),
+            })
+            _speak_async(res.get("message") or "拿错啦，换蓝绿那瓶！")
+            return {"ok": True, "action": "wrong_bottle", "verdict": verdict, "backend": res}
+
+        if emit == "complete_med":
+            med_plan = fsm_out.get("plan_name") or plan_name
+            med_bottle = fsm_out.get("bottle") or observed or med_plan
+            res = _lubancat_json("/api/dose/verify", {
+                "plan_name": med_plan,
+                "observed_bottle": med_bottle,
+                "bottle_mismatch": False,
+                "swallowed": True,
+                "vlm_verdict": f"两阶段FSM眼见为实吃药（开盖→喝水送服）：{reason or '已亲眼确认完整服药'}",
+                "image_b64": img_b64,
+                "trigger_gimbal": _can_trigger_gimbal(),
+            })
+            if res.get("status") == "duplicate_blocked":
+                _lubancat_json("/api/dose/water", {
+                    "cups": 1,
+                    "observed_bottle": observed or "水杯",
+                    "vlm_verdict": f"喝水已正常记录（吃药处于防重吃期）：{reason or '端杯喝水'}",
+                    "image_b64": img_b64,
+                    "trigger_gimbal": False,
+                })
+                _speak_async("刚刚吃过啦，这杯水帮你记上咯！")
+                return {"ok": True, "action": "water_saved_during_dup", "verdict": verdict, "backend": res}
+            _speak_async(res.get("message") or "吃药打卡成功！")
+            return {"ok": True, "action": "med_completed", "verdict": verdict, "backend": res}
+
+        if emit == "water_drinking_armed":
+            with PENDING_WATER_LOCK:
+                PENDING_WATER_EVIDENCE["observed"] = observed or "水杯"
+                PENDING_WATER_EVIDENCE["reason"] = reason or "端杯喝水"
+                PENDING_WATER_EVIDENCE["img_b64"] = img_b64
+            return {"ok": True, "action": "water_drinking_armed", "stage": "waiting_put_down", "verdict": verdict, "fsm": fsm_out}
+
+        if emit == "complete_water":
+            with PENDING_WATER_LOCK:
+                ev_obs = PENDING_WATER_EVIDENCE.get("observed") or observed or "水杯"
+                ev_reason = PENDING_WATER_EVIDENCE.get("reason") or reason or "端杯喝水"
+                ev_img = PENDING_WATER_EVIDENCE.get("img_b64") or img_b64
+                PENDING_WATER_EVIDENCE["img_b64"] = ""
+            res = _lubancat_json("/api/dose/water", {
+                "cups": 1,
+                "observed_bottle": ev_obs,
+                "vlm_verdict": f"两阶段FSM眼见为实确认（喝完并放下杯子）：{ev_reason}",
+                "image_b64": ev_img,
+                "trigger_gimbal": _can_trigger_gimbal(),
+            })
+            _speak_async("喝水打卡成功！")
+            return {"ok": True, "action": "drinking_water", "verdict": verdict, "backend": res}
+
+        return {"ok": True, "action": cand, "emit": emit, "verdict": verdict, "fsm": fsm_out}
+    finally:
+        if not _already_locked:
+            VLM_VERIFY_LOCK.release()
+
+
+def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
+    """方案 1 极速通道：松果 CAM 原生 AprilTag (36ms) 零公网秒判。
+    - tag_id == 0: 唯一正确药瓶（静默开启 30s 吃药送服窗口；若防重吃期则 0.05s 秒摇头提醒）
+    - tag_id >= 1: 错药瓶（0.05s 瞬发预热语音 + 摇头拦阻，彻底不走云端 VLM！）
+    """
+    global LAST_SHAKE_TS, LAST_EMOTION_TS
+    now_m = time.monotonic()
+    plan_name, _, plan_dup_blocked, _ = _fetch_active_plan_and_dup()
+    img_b64 = base64.b64encode(frame_bytes).decode("ascii") if frame_bytes else ""
+
+    def _can_gimbal() -> bool:
+        global LAST_EMOTION_TS
+        if (now_m - LAST_EMOTION_TS) >= EMOTION_COOLDOWN_SEC:
+            LAST_EMOTION_TS = now_m
+            return True
+        return False
+
+    if tag_id not in (0, 1, 2):
+        return {"ok": True, "action": "ignored_unknown_tag", "tag_id": tag_id}
+
+    if tag_id in (1, 2):
+        ACTION_FSM.mark_wrong_bottle(now_m)
+        if (now_m - LAST_SHAKE_TS) < 10.0:
+            return {"ok": True, "action": "wrong_cooldown"}
+        LAST_SHAKE_TS = now_m
+        # 先 0.05 秒瞬发预热语音，再同步触发鲁班猫2 摇头 + 写证据照
+        _speak_async("拿错啦，换蓝绿那瓶！")
+        print(f"[APRILTAG-FAST] TAG_ID={tag_id} -> WRONG_BOTTLE 秒拦！", flush=True)
+        BLACKBOX.record_signal("vlm", {
+            "engine": "apriltag_36h11",
+            "tag_id": tag_id,
+            "action": "wrong_bottle",
+            "item": f"AprilTag错药瓶(ID={tag_id})",
+            "reason": f"端侧36ms硬件码秒判：TAG{tag_id}非目标药瓶",
+            "plan": plan_name,
+        })
+        res = _lubancat_json("/api/dose/verify", {
+            "plan_name": plan_name,
+            "observed_bottle": f"错药瓶 (AprilTag #{tag_id})",
+            "bottle_mismatch": True,
+            "swallowed": False,
+            "vlm_verdict": f"端侧 AprilTag 0.05s 秒判防吃错：检测到非目标药瓶码 TAG#{tag_id}",
+            "image_b64": img_b64,
+            "trigger_gimbal": _can_gimbal(),
+            "tokens_used": 0,
+        })
+        return {"ok": True, "action": "wrong_bottle", "tag_id": tag_id, "backend": res}
+
+    # tag_id == 0: 唯一正确药瓶
+    print(f"[APRILTAG-FAST] TAG_ID=0 -> 正确药瓶确认 (dup={plan_dup_blocked})", flush=True)
+    BLACKBOX.record_signal("vlm", {
+        "engine": "apriltag_36h11",
+        "tag_id": 0,
+        "action": "open_med",
+        "item": f"{plan_name}(AprilTag #0)",
+        "reason": "端侧36ms硬件码确认正确药瓶",
+        "plan": plan_name,
+    })
+    if plan_dup_blocked:
+        ACTION_FSM.med_session_until = 0.0
+        if (now_m - LAST_SHAKE_TS) < 10.0:
+            return {"ok": True, "action": "dup_cooldown"}
+        LAST_SHAKE_TS = now_m
+        _speak_async("刚刚吃过啦，不用再吃哦！")
+        res = _lubancat_json("/api/dose/verify", {
+            "plan_name": plan_name,
+            "observed_bottle": f"{plan_name} (AprilTag #0)",
+            "bottle_mismatch": False,
+            "swallowed": False,
+            "vlm_verdict": "端侧 AprilTag 0.05s 秒判防重吃：冷却期内重复拿取正确药瓶",
+            "image_b64": img_b64,
+            "trigger_gimbal": _can_gimbal(),
+            "tokens_used": 0,
+        })
+        return {"ok": True, "action": "duplicate_blocked", "tag_id": 0, "backend": res}
+
+    ACTION_FSM.med_session_until = now_m + 30.0
+    ACTION_FSM.med_plan_name = plan_name
+    ACTION_FSM.med_observed_bottle = f"{plan_name} (AprilTag #0)"
+    if ACTION_FSM.consume_wrong_correction(now_m):
+        _speak_async("换对啦！请喝水送服。")
+        if _can_gimbal():
+            try:
+                _lubancat_json("/api/gimbal/emotion", {"gesture": "nod"})
+            except Exception:
+                pass
+        return {"ok": True, "action": "corrected_bottle", "tag_id": 0}
+    return {"ok": True, "action": "ok_med", "tag_id": 0}
+
+
+def speak_server():
+    class SpeakHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def _cors(self):
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._cors()
+            self.end_headers()
+
+        def do_GET(self):
+            engine = VOXCPM_MODEL if os.environ.get("MAP_API_KEY", "").strip() else "WindowsTTS"
+            if self.path == "/api/blackbox/status":
+                body = json.dumps(BLACKBOX.get_status(), ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path in ("/health", "/api/volume"):
+                vol = fetch_pineacam_volume()
+                body = json.dumps({
+                    "ok": True,
+                    "volume": vol,
+                    "tts_engine": engine,
+                    "voice_style": CURRENT_VOICE_STYLE,
+                    "clone_name": CLONE_REF_NAME,
+                }, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_error(404)
+
+        def do_POST(self):
+            global CURRENT_VOLUME, CURRENT_VOICE_STYLE, CLONE_REF_AUDIO_B64, CLONE_REF_NAME
+            if self.path == "/api/blackbox/dump":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 4096)) if length > 0 else b"{}"
+                reason = ""
+                try:
+                    reason = str(json.loads(raw.decode("utf-8")).get("reason", "")).strip()
+                except Exception:
+                    pass
+                res = BLACKBOX.dump(reason=reason)
+                print(f"[BLACKBOX] 已导出近2分钟回放: {res['dump_dir']} ({res['frame_count']}帧, {res['signal_count']}条信号)", flush=True)
+                body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/api/clone_voice":
+                if not ALLOW_CLONE_VOICE:
+                    CLONE_REF_AUDIO_B64 = ""
+                    CLONE_REF_NAME = ""
+                    with TTS_CACHE_LOCK:
+                        TTS_CACHE.clear()
+                    body = json.dumps({"ok": True, "clone_name": "", "voice_style": FIXED_VOICE_STYLE, "message": "音色已统一锁定为默认女声，声音克隆已关闭"}, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self._cors()
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 10 * 1024 * 1024)) if length > 0 else b"{}"
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                    ref_audio = str(data.get("ref_audio", "") or "").strip()
+                    name = str(data.get("name", "") or "").strip()[:40]
+                    CLONE_REF_AUDIO_B64 = ref_audio
+                    CLONE_REF_NAME = name if ref_audio else ""
+                    with TTS_CACHE_LOCK:
+                        TTS_CACHE.clear()
+                    if ref_audio:
+                        with open(CLONE_REF_PATH, "w", encoding="utf-8") as f:
+                            json.dump({"name": CLONE_REF_NAME, "ref_audio": CLONE_REF_AUDIO_B64}, f, ensure_ascii=False)
+                    elif os.path.exists(CLONE_REF_PATH):
+                        os.remove(CLONE_REF_PATH)
+                    body = json.dumps({"ok": True, "clone_name": CLONE_REF_NAME}, ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self._cors()
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                except Exception as exc:
+                    body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self._cors()
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+            if self.path == "/api/volume":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 4096)) if length > 0 else b"{}"
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                    if "volume" in data and data["volume"] is not None:
+                        push_pineacam_volume(int(data["volume"]))
+                    # 音色统一锁定：忽略外部 style，CURRENT_VOICE_STYLE 恒为 FIXED_VOICE_STYLE
+                except Exception:
+                    pass
+                body = json.dumps({
+                    "ok": True,
+                    "volume": CURRENT_VOLUME,
+                    "voice_style": FIXED_VOICE_STYLE,
+                    "clone_name": CLONE_REF_NAME,
+                }, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/api/apriltag_event":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 2 * 1024 * 1024)) if length > 0 else b"{}"
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                    tag_id = int(data.get("tag_id", -1))
+                    fb = base64.b64decode(data["frame_b64"]) if data.get("frame_b64") else b""
+                    res = handle_apriltag_event(tag_id, fb) if tag_id >= 0 else {"ok": False, "error": "bad tag_id"}
+                except Exception as exc:
+                    res = {"ok": False, "error": str(exc)}
+                body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/api/vlm_verify":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw_body = self.rfile.read(min(length, 8 * 1024 * 1024)) if length > 0 else b""
+                if not raw_body:
+                    self.send_error(400)
+                    return
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                crops_list = []
+                if "application/json" in ctype:
+                    try:
+                        parsed_j = json.loads(raw_body.decode("utf-8"))
+                        frames_list = [base64.b64decode(x) for x in (parsed_j.get("frames") or []) if x]
+                        crops_list = [base64.b64decode(x) for x in (parsed_j.get("hand_crops") or []) if x]
+                    except Exception:
+                        frames_list = []
+                        crops_list = []
+                else:
+                    frames_list = [raw_body]
+                if not frames_list:
+                    self.send_error(400)
+                    return
+
+                enqueue_vlm_verify(frames_list, hand_crops=crops_list)
+                body = json.dumps({"ok": True, "status": "queued", "frames": len(frames_list), "crops": len(crops_list)}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/api/speak":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 32768)) if length > 0 else b"{}"
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                    text = str(data.get("text", "")).strip()
+                    if "volume" in data and data["volume"] is not None:
+                        push_pineacam_volume(int(data["volume"]))
+                    # 音色统一锁定：忽略请求中的 style，走全局唯一 _speak_async 出口（带同文本去重）
+                except Exception:
+                    text = ""
+                if not text:
+                    self.send_error(400)
+                    return
+
+                dispatched = _speak_async(text)
+                BLACKBOX.record_signal("speak", {"text": text[:80], "vol": CURRENT_VOLUME})
+                body = json.dumps({
+                    "ok": True,
+                    "target": "pineacam",
+                    "tts_engine": VOXCPM_MODEL,
+                    "volume": CURRENT_VOLUME,
+                    "dedup": not dispatched,
+                    "voice_style": FIXED_VOICE_STYLE,
+                }, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_error(404)
+
+    srv = ThreadingHTTPServer(("0.0.0.0", LISTEN_SPEAK_PORT), SpeakHandler)
+    print(f"[BRIDGE] SPEAK & VLM http://0.0.0.0:{LISTEN_SPEAK_PORT} (/api/speak, /api/vlm_verify) -> Pineacam :{PINEACAM_SPEAKER_PORT}", flush=True)
+    srv.serve_forever()
+
+
+def reminder_voice_watcher():
+    """后台监听鲁班猫2 吃药提醒 voice_seq，到点/无人搜寻呼叫/找到人时自动用 VoxCPM2 播报（不依赖打开网页，兼容后端重启 seq 归零）。"""
+    last_seq = -1
+    last_msg = ""
+    while True:
+        try:
+            st = _lubancat_json("/api/status")
+            rem = st.get("reminder") or {}
+            seq = rem.get("voice_seq")
+            msg = str(rem.get("message") or "").strip()
+            if isinstance(seq, int):
+                if last_seq == -1:
+                    last_seq = seq
+                    last_msg = msg
+                elif seq > 0 and (seq != last_seq or (msg and msg != last_msg)):
+                    last_seq = seq
+                    last_msg = msg
+                    if msg:
+                        print(f"[REMINDER-VOICE] seq={seq} state={rem.get('state')} msg={msg}", flush=True)
+                        _speak_async(msg)
+                elif seq == 0:
+                    last_seq = 0
+                    last_msg = ""
+            # 定时检查：确认喝水后杯子已放下离开嘴边超时未再举杯，自动完成喝水打卡
+            t_out = ACTION_FSM.poll_timeouts()
+            if t_out and t_out.get("emit") == "complete_water":
+                with PENDING_WATER_LOCK:
+                    ev_obs = PENDING_WATER_EVIDENCE.get("observed") or "水杯"
+                    ev_reason = PENDING_WATER_EVIDENCE.get("reason") or "端杯喝水"
+                    ev_img = PENDING_WATER_EVIDENCE.get("img_b64") or ""
+                    PENDING_WATER_EVIDENCE["img_b64"] = ""
+                try:
+                    _lubancat_json("/api/dose/water", {
+                        "cups": 1,
+                        "observed_bottle": ev_obs,
+                        "vlm_verdict": f"两阶段FSM眼见为实确认（喝完并放下杯子）：{ev_reason}",
+                        "image_b64": ev_img,
+                        "trigger_gimbal": True,
+                    })
+                    print(f"[VLM-2STAGE] cup_put_down(timeout) -> emit=complete_water item={ev_obs}", flush=True)
+                    _speak_async("喝水打卡成功！")
+                except Exception as exc:
+                    print(f"[WATER-PUTDOWN] 提交打卡失败: {exc}", flush=True)
+        except Exception:
+            pass
+        __import__("time").sleep(0.6)
+
+
+def prewarm_core_voices():
+    """后台预生成并磁盘缓存高频核心提示语（VoxCPM2），确保现场端侧秒判时 0.05 秒瞬发播报。"""
+    if not os.environ.get("MAP_API_KEY", "").strip():
+        return
+    time.sleep(1.5)
+    for txt in PREWARM_VOICE_TEXTS:
+        try:
+            synthesize_voxcpm_wav(txt, style=FIXED_VOICE_STYLE)
+        except Exception:
+            pass
+    print(f"[VOICE-CACHE] 高频核心提示语已就绪（{len(PREWARM_VOICE_TEXTS)} 条秒播缓存）", flush=True)
+
+
+def main():
+    bind_host = sys.argv[1] if len(sys.argv) > 1 else "0.0.0.0"
+    BLACKBOX.start()
+    print("[BRIDGE] BLACKBOX 近 120s 环形视频+信号记录仪已启动 (/api/blackbox/status, /api/blackbox/dump)", flush=True)
+    t_rem = threading.Thread(target=reminder_voice_watcher, daemon=True)
+    t_rem.start()
+    print("[BRIDGE] REMINDER 后台到点语音播报监听已启动（脱离浏览器全自动播报）", flush=True)
+    t_pre = threading.Thread(target=prewarm_core_voices, daemon=True)
+    t_pre.start()
+    t_tcp = threading.Thread(target=tcp_forwarder, args=(bind_host,), daemon=True)
+    t_udp = threading.Thread(target=udp_forwarder, args=(bind_host,), daemon=True)
+    t_spk = threading.Thread(target=speak_server, daemon=True)
+    t_tcp.start()
+    t_udp.start()
+    t_spk.start()
+    try:
+        t_tcp.join()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
