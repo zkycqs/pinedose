@@ -649,14 +649,59 @@ def _send_feishu_card_sync(
     return {"ok": False, "sent": False, "attempts": attempts, "reason": last_err}
 
 
-def _push_feishu_async(title: str, detail: str, level: str = "green", item: str = "", plan_name: str = "", log_id: int = None):
+FEISHU_DEDUP_LOCK = threading.Lock()
+FEISHU_LAST_PUSH_TS = {}
+FEISHU_COOLDOWN_MAP = {
+    "wrong_bottle": 60.0,   # 防吃错药（端侧 AprilTag + 云端 VLM 合并去重）：60s 内只推 1 次
+    "duplicate": 60.0,      # 防重吃拦阻：60s 内只推 1 次
+    "missed": 300.0,        # 漏服升级红卡：5 分钟内只推 1 次
+    "med_ok": 30.0,         # 吃药打卡成功：30s 内只推 1 次
+    "water_ok": 30.0,       # 喝水打卡成功：30s 内只推 1 次
+}
+
+
+def _feishu_dedup_key(title: str, level: str) -> str:
+    t = str(title or "")
+    if "错药" in t:
+        return "wrong_bottle"
+    if "重吃" in t:
+        return "duplicate"
+    if "漏服" in t:
+        return "missed"
+    if "吃药" in t and level == "green":
+        return "med_ok"
+    if "喝水" in t and level == "blue":
+        return "water_ok"
+    return f"{level}:{t[:16]}"
+
+
+def _push_feishu_async(
+    title: str,
+    detail: str,
+    level: str = "green",
+    item: str = "",
+    plan_name: str = "",
+    log_id: int = None,
+    cooldown_sec: float = None,
+) -> bool:
+    """异步推送飞书彩色卡片（带按事件类别全局冷却去重，杜绝端侧+云端双通道重复刷屏）。"""
     if not FEISHU_WEBHOOK_URL.strip():
-        return
+        return False
+    dkey = _feishu_dedup_key(title, level)
+    cd = float(FEISHU_COOLDOWN_MAP.get(dkey, 30.0) if cooldown_sec is None else cooldown_sec)
+    now_m = time.monotonic()
+    with FEISHU_DEDUP_LOCK:
+        last_ts = FEISHU_LAST_PUSH_TS.get(dkey, 0.0)
+        if cd > 0 and last_ts > 0 and (now_m - last_ts) < cd:
+            print(f"[FEISHU-DEDUP] 同类事件({dkey})处于 {int(cd)}s 冷却期，已跳过重复推送：{title}", flush=True)
+            return False
+        FEISHU_LAST_PUSH_TS[dkey] = now_m
     threading.Thread(
         target=_send_feishu_card_sync,
         args=(title, detail, level, item, plan_name, log_id),
         daemon=True,
     ).start()
+    return True
 
 
 def _send_feishu_weekly_report_sync(days: int = 7) -> dict:

@@ -272,6 +272,23 @@ class TestV21Features(unittest.TestCase):
         finally:
             pc_bridge.FEISHU_WEBHOOK_URL = orig_url
 
+    def test_feishu_push_cooldown_dedup(self):
+        """验证同类错药事件（端侧 AprilTag + 云端 VLM）在 60s 冷却期内只推 1 次，不重复刷屏。"""
+        orig_url = pc_bridge.FEISHU_WEBHOOK_URL
+        with pc_bridge.FEISHU_DEDUP_LOCK:
+            pc_bridge.FEISHU_LAST_PUSH_TS.clear()
+        try:
+            pc_bridge.FEISHU_WEBHOOK_URL = "https://open.feishu.cn/open-apis/bot/v2/hook/test-dedup"
+            with mock.patch.object(pc_bridge, "_send_feishu_card_sync") as mock_send:
+                ok1 = pc_bridge._push_feishu_async("🚨 端侧秒判 · 防吃错药拦阻", "d1", level="red")
+                ok2 = pc_bridge._push_feishu_async("🚨 防吃错药高优拦阻", "d2", level="red")
+                self.assertTrue(ok1)
+                self.assertFalse(ok2)
+        finally:
+            pc_bridge.FEISHU_WEBHOOK_URL = orig_url
+            with pc_bridge.FEISHU_DEDUP_LOCK:
+                pc_bridge.FEISHU_LAST_PUSH_TS.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
