@@ -11,3 +11,6 @@ clone_ref_audio.dat
 *.log
 med_refs/
 snapshots/
+
+feishu_config.json
+fixed_voice_ref.wav

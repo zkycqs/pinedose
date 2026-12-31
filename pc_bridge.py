@@ -42,6 +42,17 @@ VIDEO_ABORT_GEN = 0  # 每次前端切页时递增，主动掐断正在推流的
 FIXED_VOICE_STYLE = "A bright, clear, warm young Chinese female voice in her early 20s, natural conversational and friendly tone, slightly cheerful, smooth and moderate pace"
 CURRENT_VOICE_STYLE = FIXED_VOICE_STYLE
 FIXED_REF_WAV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixed_voice_ref.wav")
+FEISHU_CFG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "feishu_config.json")
+FEISHU_WEBHOOK_URL = os.environ.get("FEISHU_WEBHOOK_URL", "").strip()
+FEISHU_WEBHOOK_SECRET = os.environ.get("FEISHU_WEBHOOK_SECRET", "").strip()
+if os.path.exists(FEISHU_CFG_PATH):
+    try:
+        with open(FEISHU_CFG_PATH, "r", encoding="utf-8") as _ff:
+            _fc = json.load(_ff)
+            FEISHU_WEBHOOK_URL = str(_fc.get("webhook_url", "") or FEISHU_WEBHOOK_URL).strip()
+            FEISHU_WEBHOOK_SECRET = str(_fc.get("secret", "") or FEISHU_WEBHOOK_SECRET).strip()
+    except Exception:
+        pass
 FIXED_REF_AUDIO_B64 = ""
 if os.path.exists(FIXED_REF_WAV_PATH):
     try:
@@ -514,6 +525,81 @@ def _play_wav_on_pc(wav_bytes: bytes) -> bool:
         return False
 
 
+def _send_feishu_card_sync(title: str, detail: str, level: str = "green", item: str = "", plan_name: str = "") -> dict:
+    """通过有外网的 PC 中继桥发送飞书交互式彩色卡片（支持可选加签 Secret）。"""
+    url = FEISHU_WEBHOOK_URL.strip()
+    if not url:
+        return {"ok": False, "sent": False, "reason": "未配置 FEISHU_WEBHOOK_URL"}
+    tpl_map = {"green": "green", "blue": "blue", "orange": "orange", "red": "red"}
+    template = tpl_map.get(level, "green")
+    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    # 尝试附带今日最新进度
+    progress_line = ""
+    try:
+        st = _lubancat_json("/api/status")
+        dose = st.get("dose") or {}
+        progress_line = (
+            f"\n**今日进度**：吃药 `{dose.get('med_done', 0)}/{dose.get('med_target', 3)}` 次 ｜ "
+            f"喝水 `{dose.get('water_done', 0)}/{dose.get('water_target', 8)}` 杯 ｜ "
+            f"已拦阻异常 `{dose.get('total_blocked', 0)}` 次"
+        )
+    except Exception:
+        pass
+
+    md = (
+        f"**计划项**：{plan_name or 'PineDose 督导记录'}\n"
+        f"**视觉识别物品**：{item or '-'}\n"
+        f"**核验详情**：{detail}"
+        f"{progress_line}\n"
+        f"**记录时间**：{now_str}"
+    )
+    payload = {
+        "msg_type": "interactive",
+        "card": {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": f"PineDose · {title}"},
+                "template": template,
+            },
+            "elements": [{"tag": "markdown", "content": md}],
+        },
+    }
+    if FEISHU_WEBHOOK_SECRET:
+        import hmac
+        ts = str(int(time.time()))
+        sign_str = f"{ts}\n{FEISHU_WEBHOOK_SECRET}".encode("utf-8")
+        hmac_code = hmac.new(sign_str, b"", digestmod=hashlib.sha256).digest()
+        payload["timestamp"] = ts
+        payload["sign"] = base64.b64encode(hmac_code).decode("utf-8")
+
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url=url,
+        data=body,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            txt = resp.read().decode("utf-8", errors="replace")
+            ok = resp.status == 200 and ('"code":0' in txt or '"StatusCode":0' in txt or '"code": 0' in txt)
+            print(f"[FEISHU] 推送卡片「{title}」-> status={resp.status} ok={ok}", flush=True)
+            return {"ok": ok, "sent": ok, "status": resp.status, "response": txt[:200]}
+    except Exception as exc:
+        print(f"[FEISHU] 推送失败: {exc}", flush=True)
+        return {"ok": False, "sent": False, "reason": str(exc)}
+
+
+def _push_feishu_async(title: str, detail: str, level: str = "green", item: str = "", plan_name: str = ""):
+    if not FEISHU_WEBHOOK_URL.strip():
+        return
+    threading.Thread(
+        target=_send_feishu_card_sync,
+        args=(title, detail, level, item, plan_name),
+        daemon=True,
+    ).start()
+
+
 def _sync_visual_gate_async(
     stage: str,
     emit: str,
@@ -886,6 +972,13 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 "trigger_gimbal": _can_trigger_gimbal(),
             })
             _speak_async(res.get("message") or "刚吃过啦，别重复吃。")
+            _push_feishu_async(
+                title="⚠️ 防糊涂重吃拦阻",
+                detail=f"在防重吃冷却期内检测到重复拿取药瓶，已摇头并语音制止（{reason or '防重吃保护'}）。",
+                level="orange",
+                item=observed or plan_name,
+                plan_name=plan_name,
+            )
             return {"ok": True, "action": "duplicate_blocked", "verdict": verdict, "backend": res}
 
         if emit == "wrong_bottle":
@@ -902,6 +995,13 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 "trigger_gimbal": _can_trigger_gimbal(),
             })
             _speak_async(res.get("message") or "拿错啦，换蓝绿瓶！")
+            _push_feishu_async(
+                title="🚨 防吃错药高优拦阻",
+                detail=f"检测到手持非目标药瓶，已触发云台摇头并语音提醒换瓶（{reason or '标签特征不匹配'}）。",
+                level="red",
+                item=observed or "非目标药瓶",
+                plan_name=plan_name,
+            )
             return {"ok": True, "action": "wrong_bottle", "verdict": verdict, "backend": res}
 
         if emit == "complete_med":
@@ -925,8 +1025,22 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                     "trigger_gimbal": False,
                 })
                 _speak_async("刚吃过药，喝水记上啦。")
+                _push_feishu_async(
+                    title="💧 喝水打卡成功（吃药处于防重吃期）",
+                    detail="吃药在防重吃冷却期内未重复计入，本次喝水已正常记录。",
+                    level="blue",
+                    item=observed or "水杯",
+                    plan_name="日常主动喝水",
+                )
                 return {"ok": True, "action": "water_saved_during_dup", "verdict": verdict, "backend": res}
             _speak_async(res.get("message") or "吃药打卡成功！")
+            _push_feishu_async(
+                title="✅ 眼见为实 · 吃药打卡成功",
+                detail=f"已完成「开盖确认药瓶 → 喝水送服」完整动作核验（{reason or '已亲眼确认服药'}）。",
+                level="green",
+                item=med_bottle,
+                plan_name=med_plan,
+            )
             return {"ok": True, "action": "med_completed", "verdict": verdict, "backend": res}
 
         if emit == "water_drinking_armed":
@@ -950,6 +1064,13 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 "trigger_gimbal": _can_trigger_gimbal(),
             })
             _speak_async("喝水打卡成功！")
+            _push_feishu_async(
+                title="💧 眼见为实 · 喝水打卡成功",
+                detail=f"已亲眼确认喝水并放下水杯（{ev_reason}）。",
+                level="blue",
+                item=ev_obs,
+                plan_name="日常主动喝水",
+            )
             return {"ok": True, "action": "drinking_water", "verdict": verdict, "backend": res}
 
         return {"ok": True, "action": cand, "emit": emit, "verdict": verdict, "fsm": fsm_out}
@@ -1005,6 +1126,13 @@ def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
             "trigger_gimbal": _can_gimbal(),
             "tokens_used": 0,
         })
+        _push_feishu_async(
+            title="🚨 端侧秒判 · 防吃错药拦阻",
+            detail=f"端侧 36ms AprilTag 检测到错药瓶码 TAG#{tag_id}，已瞬间摇头并语音拦阻！",
+            level="red",
+            item=f"错药瓶 (AprilTag #{tag_id})",
+            plan_name=plan_name,
+        )
         return {"ok": True, "action": "wrong_bottle", "tag_id": tag_id, "backend": res}
 
     # tag_id == 0: 唯一正确药瓶
@@ -1033,6 +1161,13 @@ def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
             "trigger_gimbal": _can_gimbal(),
             "tokens_used": 0,
         })
+        _push_feishu_async(
+            title="⚠️ 端侧秒判 · 防糊涂重吃拦阻",
+            detail="端侧 36ms AprilTag 检测到防重吃冷却期内重复拿起正确药瓶，已语音制止。",
+            level="orange",
+            item=f"{plan_name} (AprilTag #0)",
+            plan_name=plan_name,
+        )
         return {"ok": True, "action": "duplicate_blocked", "tag_id": 0, "backend": res}
 
     ACTION_FSM.med_session_until = now_m + 30.0
@@ -1190,6 +1325,34 @@ def speak_server():
                 except Exception as exc:
                     body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
                     self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path_only == "/api/feishu/test":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 8192)) if length > 0 else b"{}"
+                global FEISHU_WEBHOOK_URL, FEISHU_WEBHOOK_SECRET
+                try:
+                    data = json.loads(raw.decode("utf-8"))
+                    if data.get("webhook_url"):
+                        FEISHU_WEBHOOK_URL = str(data["webhook_url"]).strip()
+                        FEISHU_WEBHOOK_SECRET = str(data.get("secret", "") or "").strip()
+                        with open(FEISHU_CFG_PATH, "w", encoding="utf-8") as ff:
+                            json.dump({"webhook_url": FEISHU_WEBHOOK_URL, "secret": FEISHU_WEBHOOK_SECRET}, ff, ensure_ascii=False, indent=2)
+                except Exception:
+                    pass
+                res = _send_feishu_card_sync(
+                    title="🔔 飞书家属群推送测试成功",
+                    detail="PineDose 端云全量消息链路已打通！后续吃药打卡、喝水打卡、拿错药与防重吃拦阻都将自动推送到本群。",
+                    level="green",
+                    item="PineDose 双轴督导机器人",
+                    plan_name="系统联调测试",
+                )
+                body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self._cors()
                 self.send_header("Content-Length", str(len(body)))
@@ -1413,6 +1576,13 @@ def reminder_voice_watcher():
                     })
                     print(f"[VLM-2STAGE] cup_put_down(timeout) -> emit=complete_water item={ev_obs}", flush=True)
                     _speak_async("喝水打卡成功！")
+                    _push_feishu_async(
+                        title="💧 眼见为实 · 喝水打卡成功",
+                        detail=f"已亲眼确认喝水并放下水杯（{ev_reason}）。",
+                        level="blue",
+                        item=ev_obs,
+                        plan_name="日常主动喝水",
+                    )
                 except Exception as exc:
                     print(f"[WATER-PUTDOWN] 提交打卡失败: {exc}", flush=True)
         except Exception:
