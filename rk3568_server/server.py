@@ -40,6 +40,7 @@ class PineSentryApp:
         udp_host: Optional[str] = None,
         udp_port: Optional[int] = None,
         enable_udp: bool = True,
+        missed_escalate_sec: Optional[float] = None,
     ):
         self.started_ts = time.time()
         self.gimbal = GimbalController(
@@ -70,8 +71,14 @@ class PineSentryApp:
         }
         self._fired_slots = set()  # (YYYY-MM-DD, plan_name, HH:MM) 防止同一分钟重复触发
         self._udp_pkts_at_search_start = 0
+        self.missed_escalate_sec = (
+            float(missed_escalate_sec)
+            if missed_escalate_sec is not None
+            else float(os.environ.get("PINEDOSE_MISSED_ESCALATE_SEC", "900"))
+        )
+        self._reminder_started_m: float = 0.0
         self.reminder: Dict = {
-            "state": "idle",  # idle | searching | waiting_intake
+            "state": "idle",  # idle | searching | waiting_intake | missed
             "plan_name": "",
             "bottle_hint": "",
             "schedule_time": "",
@@ -80,6 +87,10 @@ class PineSentryApp:
             "auto_privacy_sec": 0,
             "message": "",
             "voice_seq": 0,
+            "escalate_seq": 0,
+            "escalated_at": "",
+            "missed_reason": "",
+            "missed_escalate_sec": self.missed_escalate_sec,
             "updated_at": "",
         }
         self.auto_privacy_delay_sec = 8.0
@@ -165,6 +176,8 @@ class PineSentryApp:
         with self._reminder_lock:
             self._auto_privacy_due = 0.0
             self.reminder["auto_privacy_sec"] = 0
+            self._reminder_started_m = time.monotonic()
+            self.reminder["missed_reason"] = ""
 
         p_name = target["name"]
         p_cat = "water" if (is_water or target.get("category") == "water") else "medicine"
@@ -295,6 +308,69 @@ class PineSentryApp:
         self.gimbal.start_look_around(speed_dps=32.0)
         return True
 
+    def check_missed_escalation(self, now_m: Optional[float] = None) -> Optional[Dict]:
+        """漏服超时升级状态机：提醒持续超过 missed_escalate_sec 未完成，流转为 missed 并触发家属红卡告警。"""
+        now_val = time.monotonic() if now_m is None else float(now_m)
+        with self._reminder_lock:
+            st = self.reminder.get("state")
+            if st not in ("searching", "waiting_intake"):
+                return None
+            started = float(getattr(self, "_reminder_started_m", 0.0) or 0.0)
+            if started <= 0 or (now_val - started) < self.missed_escalate_sec:
+                return None
+            p_name = self.reminder.get("plan_name") or "当前服药计划"
+            p_cat = self.reminder.get("category", "medicine")
+            elapsed_min = max(1, int(round((now_val - started) / 60.0)))
+            reason = f"提醒超时 {elapsed_min} 分钟仍未完成「{p_name}」"
+            msg = "超时未喝水，已通知家人。" if p_cat == "water" else "超时未吃药，已通知家人。"
+            self.reminder["state"] = "missed"
+            self.reminder["message"] = msg
+            self.reminder["missed_reason"] = reason
+            self.reminder["escalate_seq"] = int(self.reminder.get("escalate_seq", 0)) + 1
+            self.reminder["escalated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            self.reminder["voice_seq"] += 1
+            self.reminder["updated_at"] = time.strftime("%H:%M:%S")
+            snap = dict(self.reminder)
+        try:
+            self.gimbal.stop_patrol()
+            self.gimbal.set_idle_release_delay(0.6)
+        except Exception:
+            pass
+        g_st = self.gimbal.get_status()
+        self.storage.record_event(
+            event_type=f"漏服超时升级告警 · {p_name}",
+            severity="critical",
+            source="reminder-escalation",
+            local_summary=reason,
+            vlm_verdict=f"系统已自动升级为漏服告警状态（escalate_seq={snap['escalate_seq']}），触发家属群红卡通知。",
+            confirmed=True,
+            tokens_used=0,
+            cloud_invoked=False,
+            feishu_sent=False,
+            pan=g_st["pan"],
+            tilt=g_st["tilt"],
+        )
+        return snap
+
+    def nbv_peek(self, step_idx: int = 0, delta_pan: float = 12.0, delta_tilt: float = 6.0) -> Dict:
+        """主动下一最佳视角（Active Next-Best-View）：瓶身遮挡/模糊时小步侧转并微抬头换角度看清。"""
+        g_st = self.gimbal.get_status()
+        cur_pan = float(g_st.get("pan", 90.0))
+        cur_tilt = float(g_st.get("tilt", 90.0))
+        sign = 1.0 if (int(step_idx) % 2 == 0) else -1.0
+        target_pan = max(config.PAN_MIN_DEG, min(config.PAN_MAX_DEG, cur_pan + sign * abs(float(delta_pan))))
+        target_tilt = max(config.TILT_MIN_DEG, min(config.TILT_MAX_DEG, cur_tilt + abs(float(delta_tilt))))
+        self.gimbal.quiet_udp_tracking(seconds=1.8)
+        self.gimbal.set_idle_release_delay(4.0)
+        new_st = self.gimbal.set_target(pan=target_pan, tilt=target_tilt, source="nbv-peek", speed_dps=42.0)
+        return {
+            "ok": True,
+            "step_idx": int(step_idx),
+            "from": {"pan": cur_pan, "tilt": cur_tilt},
+            "to": {"pan": new_st["target_pan"], "tilt": new_st["target_tilt"]},
+            "gimbal": new_st,
+        }
+
     def dismiss_reminder(self) -> Dict:
         """手动关闭/延后当前吃药提醒，停止搜寻巡视。"""
         self.gimbal.stop_patrol()
@@ -340,6 +416,7 @@ class PineSentryApp:
                                 self.reminder["voice_seq"] += 1
                                 self.reminder["updated_at"] = time.strftime("%H:%M:%S")
                             self.gimbal.start_look_around(speed_dps=32.0)
+                    self.check_missed_escalation()
                 # 等待服药/喝水态下：
                 # 1) 若喊“找到你啦”后却在边缘刹停把人甩出画面（连续 >4.5 秒看不到人且偏离中心 >35°），自动平滑回正 90° 找回视野！
                 # 2) 若 35 秒内仍未完成且人在桌前，温柔二次提醒一次
@@ -375,6 +452,7 @@ class PineSentryApp:
                                 self.reminder["voice_seq"] += 1
                                 self.reminder["updated_at"] = time.strftime("%H:%M:%S")
                                 self._waiting_nudged = True
+                    self.check_missed_escalation()
                 # 空闲态下：1) 若严格隐私模式面壁倒计时到点，自动扭头 155° 物理面壁卸力；2) 检查计划时间自动触发提醒
                 if cur_state == "idle":
                     due_ts = 0.0
@@ -673,6 +751,8 @@ class PineSentryApp:
                 feishu_res = feishu.send_feishu_alert(
                     ev, self.storage.get_summary(), webhook_url=self.get_feishu_webhook()
                 )
+                if feishu_res.get("sent") and res.get("log_id"):
+                    self.dose.mark_log_feishu_sent(res["log_id"], True)
             res["feishu"] = feishu_res
             res["event"] = ev
 
@@ -687,7 +767,7 @@ class PineSentryApp:
             self.gimbal.set_idle_release_delay(5.0)
         elif res.get("status") == "verified":
             with self._reminder_lock:
-                if self.reminder["state"] in ("searching", "waiting_intake"):
+                if self.reminder["state"] in ("searching", "waiting_intake", "missed"):
                     if (
                         not self.reminder["plan_name"]
                         or self.reminder["plan_name"] == res.get("plan_name")
@@ -828,8 +908,13 @@ def make_handler(app: PineSentryApp):
             parsed = urlparse(self.path)
             path = parsed.path
 
-            if path in ("/", "/index.html", "/themes", "/styles_demo.html"):
-                fname = "styles_demo.html" if path in ("/themes", "/styles_demo.html") else "index.html"
+            if path in ("/", "/index.html", "/themes", "/styles_demo.html", "/elder", "/elder.html"):
+                if path in ("/themes", "/styles_demo.html"):
+                    fname = "styles_demo.html"
+                elif path in ("/elder", "/elder.html"):
+                    fname = "elder.html"
+                else:
+                    fname = "index.html"
                 html_path = os.path.join(config.STATIC_DIR, fname)
                 if not os.path.exists(html_path):
                     self.send_error(404, f"{fname} not found")
@@ -915,6 +1000,23 @@ def make_handler(app: PineSentryApp):
                         speed_dps=data.get("speed_dps"),
                     )
                     self._send_json(200, {"ok": True, "gimbal": st})
+                    return
+
+                if path == "/api/gimbal/nbv_peek":
+                    res = app.nbv_peek(
+                        step_idx=int(data.get("step_idx", 0) or 0),
+                        delta_pan=float(data.get("delta_pan", 12.0) or 12.0),
+                        delta_tilt=float(data.get("delta_tilt", 6.0) or 6.0),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/dose/mark_feishu_sent":
+                    updated = app.dose.mark_log_feishu_sent(
+                        log_id=data.get("log_id"),
+                        sent=bool(data.get("sent", True)),
+                    )
+                    self._send_json(200, {"ok": True, "updated": updated})
                     return
 
                 if path == "/api/gimbal/relative":

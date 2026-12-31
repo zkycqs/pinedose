@@ -50,6 +50,8 @@ class RollingBlackbox:
 
         self._stop = threading.Event()
         self._video_connected = False
+        self._privacy_paused = False
+        self._privacy_cleared_at = 0.0
         self._last_frame_ts = 0.0
         self._last_udp_log_ts = 0.0
         self._last_dump_dir = ""
@@ -115,8 +117,9 @@ class RollingBlackbox:
                         if (now - self._last_frame_ts) >= self.min_frame_interval:
                             self._last_frame_ts = now
                             with self._lock:
-                                self._frames.append((now, jpg))
-                                self._prune_locked(now)
+                                if not self._privacy_paused:
+                                    self._frames.append((now, jpg))
+                                    self._prune_locked(now)
             except Exception:
                 self._video_connected = False
             finally:
@@ -177,6 +180,22 @@ class RollingBlackbox:
                 result.append(best_jpg)
         return result
 
+    def set_privacy_pause(self, paused: bool) -> Dict[str, Any]:
+        """面壁隐私凭证：进入物理面壁态时立即清空环形视频帧缓冲并暂停采集；唤醒时自动恢复。"""
+        flag = bool(paused)
+        cleared = 0
+        with self._lock:
+            self._privacy_paused = flag
+            if flag:
+                cleared = len(self._frames)
+                self._frames.clear()
+                self._privacy_cleared_at = time.time()
+        return {
+            "privacy_paused": flag,
+            "frames_cleared": cleared,
+            "privacy_cache_cleared": flag,
+        }
+
     def get_status(self) -> Dict[str, Any]:
         now = time.time()
         with self._lock:
@@ -185,6 +204,8 @@ class RollingBlackbox:
             s_cnt = len(self._signals)
             span = round(self._frames[-1][0] - self._frames[0][0], 1) if f_cnt >= 2 else 0.0
             mem_mb = round(sum(len(b) for _, b in self._frames) / (1024 * 1024), 2)
+            p_paused = self._privacy_paused
+            p_cleared_at = self._privacy_cleared_at
         return {
             "ok": True,
             "window_sec": self.window_sec,
@@ -193,6 +214,9 @@ class RollingBlackbox:
             "signals_buffered": s_cnt,
             "span_sec": span,
             "video_mem_mb": mem_mb,
+            "privacy_paused": p_paused,
+            "privacy_cache_cleared": bool(p_paused and f_cnt == 0),
+            "privacy_cleared_at": p_cleared_at,
             "last_dump_dir": self._last_dump_dir,
         }
 

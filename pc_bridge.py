@@ -111,6 +111,9 @@ PREWARM_VOICE_TEXTS = [
     "刚吃过啦，别重复吃。",
     "刚吃过药，喝水记上啦。",
     "没看清，转一下瓶身。",
+    "没看清，我换个角度看看。",
+    "超时未吃药，已通知家人。",
+    "离线已确认药瓶，请喝水送服。",
     "拿对了，请喝水送服。",
     "换对啦，喝水送服。",
     "吃药打卡成功！",
@@ -118,11 +121,16 @@ PREWARM_VOICE_TEXTS = [
     "休息啦。",
 ]
 LAST_UNCLEAR_TS = 0.0
-# 防 HTTP 429 限流退避：连续 >=3 次空手/托腮(ignore)时自动降频到 4.5s 一次，命中 429 时额外退避 12s
+LAST_NBV_TS = 0.0
+NBV_STEP_COUNTER = 0
+# 防 HTTP 429 限流退避与断网降级保底
 VLM_CONSEC_IGNORE = 0
+VLM_CONSEC_ERRORS = 0
 VLM_LAST_CALL_TS = 0.0
 VLM_RATE_LIMIT_UNTIL = 0.0
 VLM_IDLE_BACKOFF_SEC = 4.5
+OFFLINE_TAG0_FIRST_TS = 0.0
+OFFLINE_TAG0_COOLDOWN_UNTIL = 0.0
 BLACKBOX = RollingBlackbox(
     video_url=f"http://{PINEACAM_HOST}:8091/video",
     rk_status_url=f"http://{TARGET_HOST}:{TARGET_HTTP_PORT}/api/status",
@@ -554,8 +562,17 @@ def _build_3panel_evidence_b64(current_frame: bytes, labels=("1. -6s", "2. -3s",
         return base64.b64encode(current_frame).decode("ascii")
 
 
-def _send_feishu_card_sync(title: str, detail: str, level: str = "green", item: str = "", plan_name: str = "") -> dict:
-    """通过有外网的 PC 中继桥发送飞书交互式彩色卡片（支持可选加签 Secret）。"""
+def _send_feishu_card_sync(
+    title: str,
+    detail: str,
+    level: str = "green",
+    item: str = "",
+    plan_name: str = "",
+    log_id: int = None,
+    max_retries: int = 3,
+    retry_base_sec: float = 0.8,
+) -> dict:
+    """通过有外网的 PC 中继桥发送飞书交互式彩色卡片（支持可选加签 Secret、自动重试与真实回写 feishu_sent）。"""
     url = FEISHU_WEBHOOK_URL.strip()
     if not url:
         return {"ok": False, "sent": False, "reason": "未配置 FEISHU_WEBHOOK_URL"}
@@ -602,29 +619,42 @@ def _send_feishu_card_sync(title: str, detail: str, level: str = "green", item: 
         payload["sign"] = base64.b64encode(hmac_code).decode("utf-8")
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        url=url,
-        data=body,
-        headers={"Content-Type": "application/json; charset=utf-8"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            txt = resp.read().decode("utf-8", errors="replace")
-            ok = resp.status == 200 and ('"code":0' in txt or '"StatusCode":0' in txt or '"code": 0' in txt)
-            print(f"[FEISHU] 推送卡片「{title}」-> status={resp.status} ok={ok}", flush=True)
-            return {"ok": ok, "sent": ok, "status": resp.status, "response": txt[:200]}
-    except Exception as exc:
-        print(f"[FEISHU] 推送失败: {exc}", flush=True)
-        return {"ok": False, "sent": False, "reason": str(exc)}
+    attempts = max(1, int(max_retries))
+    last_err = ""
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(
+            url=url,
+            data=body,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                txt = resp.read().decode("utf-8", errors="replace")
+                ok = resp.status == 200 and ('"code":0' in txt or '"StatusCode":0' in txt or '"code": 0' in txt)
+                if ok:
+                    print(f"[FEISHU] 推送卡片「{title}」成功 (第 {attempt}/{attempts} 次)", flush=True)
+                    if log_id:
+                        try:
+                            _lubancat_json("/api/dose/mark_feishu_sent", {"log_id": int(log_id), "sent": True})
+                        except Exception:
+                            pass
+                    return {"ok": True, "sent": True, "status": resp.status, "attempts": attempt, "response": txt[:200]}
+                last_err = f"status={resp.status} body={txt[:120]}"
+        except Exception as exc:
+            last_err = str(exc)
+        if attempt < attempts and retry_base_sec > 0:
+            time.sleep(retry_base_sec * (2 ** (attempt - 1)))
+    print(f"[FEISHU] 推送最终失败（已重试 {attempts} 次）: {last_err}", flush=True)
+    return {"ok": False, "sent": False, "attempts": attempts, "reason": last_err}
 
 
-def _push_feishu_async(title: str, detail: str, level: str = "green", item: str = "", plan_name: str = ""):
+def _push_feishu_async(title: str, detail: str, level: str = "green", item: str = "", plan_name: str = "", log_id: int = None):
     if not FEISHU_WEBHOOK_URL.strip():
         return
     threading.Thread(
         target=_send_feishu_card_sync,
-        args=(title, detail, level, item, plan_name),
+        args=(title, detail, level, item, plan_name, log_id),
         daemon=True,
     ).start()
 
@@ -895,7 +925,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
         if not VLM_VERIFY_LOCK.acquire(blocking=False):
             return {"ok": True, "skipped": True, "reason": "上一组动作正在云端核验中"}
     try:
-        global VLM_CONSEC_IGNORE, VLM_LAST_CALL_TS, VLM_RATE_LIMIT_UNTIL
+        global VLM_CONSEC_IGNORE, VLM_CONSEC_ERRORS, VLM_LAST_CALL_TS, VLM_RATE_LIMIT_UNTIL
         eval_frames = frames_list[:2]
         t_vlm0 = time.monotonic()
         if t_vlm0 < VLM_RATE_LIMIT_UNTIL:
@@ -907,11 +937,16 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
 
         try:
             verdict = call_minicpm_v_verify(eval_frames, plan_name, bottle_hint, hand_crops=crops_list)
+            VLM_CONSEC_ERRORS = 0
         except urllib.error.HTTPError as he:
+            VLM_CONSEC_ERRORS += 1
             if he.code == 429:
                 VLM_RATE_LIMIT_UNTIL = time.monotonic() + 12.0
-                print("[VLM] 命中 HTTP 429，自动进入 12s 退避冷却", flush=True)
+                print("[VLM] 命中 HTTP 429，自动进入 12s 退避冷却（端侧 AprilTag 离线保底待命）", flush=True)
                 return {"ok": False, "skipped": True, "reason": "HTTP 429 rate_limit_backoff"}
+            raise
+        except Exception:
+            VLM_CONSEC_ERRORS += 1
             raise
         vlm_ms = int((time.monotonic() - t_vlm0) * 1000)
         observed = str(verdict.get("observed_item", "")).strip()
@@ -957,7 +992,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
             "plan": plan_name,
         })
 
-        global LAST_SHAKE_TS, LAST_EMOTION_TS, LAST_UNCLEAR_TS
+        global LAST_SHAKE_TS, LAST_EMOTION_TS, LAST_UNCLEAR_TS, LAST_NBV_TS, NBV_STEP_COUNTER
 
         def _can_trigger_gimbal() -> bool:
             global LAST_EMOTION_TS
@@ -967,11 +1002,21 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
             return False
 
         if emit in ("unclear", "unclear_soft"):
-            # 标签遮挡看不清：首票即允许在 12s 冷却外 0.05s 秒播提示（预热缓存），12s 内不重复啰嗦
+            # Active Next-Best-View：瓶身遮挡/看不清时，云台先自动小步侧转换视角看清，同时播报短提示
+            nbv_triggered = False
+            if (now_m - LAST_NBV_TS) >= 8.0:
+                LAST_NBV_TS = now_m
+                try:
+                    nbv_res = _lubancat_json("/api/gimbal/nbv_peek", {"step_idx": NBV_STEP_COUNTER})
+                    NBV_STEP_COUNTER += 1
+                    nbv_triggered = bool(nbv_res.get("ok"))
+                    print(f"[NBV-PEEK] 遮挡自动换角 step={NBV_STEP_COUNTER} -> {nbv_res.get('to')}", flush=True)
+                except Exception as exc:
+                    print(f"[NBV-PEEK] 换角失败: {exc}", flush=True)
             if (now_m - LAST_UNCLEAR_TS) >= 12.0:
                 LAST_UNCLEAR_TS = now_m
-                _speak_async("没看清，转一下瓶身。")
-            return {"ok": True, "action": emit, "verdict": verdict, "fsm": fsm_out}
+                _speak_async("没看清，我换个角度看看。" if nbv_triggered else "没看清，转一下瓶身。")
+            return {"ok": True, "action": emit, "nbv_triggered": nbv_triggered, "verdict": verdict, "fsm": fsm_out}
 
         if emit == "open_med_armed":
             return {"ok": True, "action": "open_med", "stage": "waiting_water", "verdict": verdict, "fsm": fsm_out}
@@ -1007,6 +1052,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 level="orange",
                 item=observed or plan_name,
                 plan_name=plan_name,
+                log_id=res.get("log_id"),
             )
             return {"ok": True, "action": "duplicate_blocked", "verdict": verdict, "backend": res}
 
@@ -1030,6 +1076,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 level="red",
                 item=observed or "非目标药瓶",
                 plan_name=plan_name,
+                log_id=res.get("log_id"),
             )
             return {"ok": True, "action": "wrong_bottle", "verdict": verdict, "backend": res}
 
@@ -1070,6 +1117,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 level="green",
                 item=med_bottle,
                 plan_name=med_plan,
+                log_id=res.get("log_id"),
             )
             return {"ok": True, "action": "med_completed", "verdict": verdict, "backend": res}
 
@@ -1101,6 +1149,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 level="blue",
                 item=ev_obs,
                 plan_name="日常主动喝水",
+                log_id=res.get("log_id"),
             )
             return {"ok": True, "action": "drinking_water", "verdict": verdict, "backend": res}
 
@@ -1115,7 +1164,7 @@ def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
     - tag_id == 0: 唯一正确药瓶（静默开启 30s 吃药送服窗口；若防重吃期则 0.05s 秒摇头提醒）
     - tag_id >= 1: 错药瓶（0.05s 瞬发预热语音 + 摇头拦阻，彻底不走云端 VLM！）
     """
-    global LAST_SHAKE_TS, LAST_EMOTION_TS, VLM_CONSEC_IGNORE
+    global LAST_SHAKE_TS, LAST_EMOTION_TS, VLM_CONSEC_IGNORE, OFFLINE_TAG0_FIRST_TS, OFFLINE_TAG0_COOLDOWN_UNTIL
     VLM_CONSEC_IGNORE = 0
     now_m = time.monotonic()
     plan_name, _, plan_dup_blocked, _ = _fetch_active_plan_and_dup()
@@ -1220,6 +1269,38 @@ def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
             except Exception:
                 pass
         return {"ok": True, "action": "corrected_bottle", "tag_id": 0}
+
+    # 断网/429 离线降级保底：当云端 VLM 暂不可用时，连续两次端侧 TAG#0（间隔 3~20s）触发离线兜底打卡并标记待家属确认
+    cloud_degraded = (VLM_CONSEC_ERRORS >= 2) or (now_m < VLM_RATE_LIMIT_UNTIL)
+    if cloud_degraded and now_m >= OFFLINE_TAG0_COOLDOWN_UNTIL:
+        if OFFLINE_TAG0_FIRST_TS <= 0.0 or (now_m - OFFLINE_TAG0_FIRST_TS) > 20.0:
+            OFFLINE_TAG0_FIRST_TS = now_m
+            _speak_async("离线已确认药瓶，请喝水送服。")
+            return {"ok": True, "action": "offline_degraded_armed", "tag_id": 0}
+        if (now_m - OFFLINE_TAG0_FIRST_TS) >= 3.0:
+            OFFLINE_TAG0_FIRST_TS = 0.0
+            OFFLINE_TAG0_COOLDOWN_UNTIL = now_m + 30.0
+            res = _lubancat_json("/api/dose/verify", {
+                "plan_name": plan_name,
+                "observed_bottle": f"{plan_name} (AprilTag #0 · 离线降级)",
+                "bottle_mismatch": False,
+                "swallowed": True,
+                "vlm_verdict": "【离线降级·待家属确认】云端视觉暂不可用，端侧 AprilTag #0 连续确认目标药瓶，已降级保底记录。",
+                "image_b64": img_b64,
+                "trigger_gimbal": _can_gimbal(),
+                "tokens_used": 0,
+            })
+            _speak_async("吃药打卡成功！")
+            _push_feishu_async(
+                title="🟠 离线降级打卡 · 待家属确认",
+                detail="云端视觉暂不可用（断网或限流），端侧 AprilTag #0 已连续确认目标药瓶并完成降级保底打卡，请家属留意。",
+                level="orange",
+                item=f"{plan_name} (AprilTag #0)",
+                plan_name=plan_name,
+                log_id=res.get("log_id"),
+            )
+            return {"ok": True, "action": "offline_degraded_verified", "tag_id": 0, "backend": res}
+
     return {"ok": True, "action": "ok_med", "tag_id": 0}
 
 
@@ -1577,13 +1658,46 @@ def speak_server():
 
 
 def reminder_voice_watcher():
-    """后台监听鲁班猫2 吃药提醒 voice_seq，到点/无人搜寻呼叫/找到人时自动用 VoxCPM2 播报（不依赖打开网页，兼容后端重启 seq 归零）。"""
+    """后台监听鲁班猫2 吃药提醒 voice_seq、漏服升级 escalate_seq 及面壁隐私清缓存（不依赖打开网页）。"""
     last_seq = -1
     last_msg = ""
+    last_esc_seq = -1
+    last_privacy_paused = False
     while True:
         try:
             st = _lubancat_json("/api/status")
             rem = st.get("reminder") or {}
+            g = st.get("gimbal") or {}
+            # 1) 面壁隐私凭证：检测到云台进入面壁休息态，立即清空黑匣子环形视频缓冲并暂停采帧
+            is_privacy_wall = (
+                rem.get("state") == "idle"
+                and (not g.get("udp_tracking_enabled", True))
+                and (not g.get("pan_enabled", True))
+                and (g.get("last_source") == "preset:privacy" or abs(float(g.get("pan", 90.0)) - 155.0) <= 12.0)
+            )
+            if is_privacy_wall != last_privacy_paused:
+                last_privacy_paused = is_privacy_wall
+                bb_res = BLACKBOX.set_privacy_pause(is_privacy_wall)
+                print(f"[PRIVACY-CACHE] 面壁隐私态={is_privacy_wall} -> 清空缓冲帧={bb_res.get('frames_cleared', 0)}", flush=True)
+
+            # 2) 漏服超时升级红卡监听
+            esc_seq = rem.get("escalate_seq")
+            if isinstance(esc_seq, int):
+                if last_esc_seq == -1:
+                    last_esc_seq = esc_seq
+                elif esc_seq > last_esc_seq:
+                    last_esc_seq = esc_seq
+                    p_name = str(rem.get("plan_name") or "日常服药计划")
+                    m_reason = str(rem.get("missed_reason") or "提醒超时仍未完成服药/喝水")
+                    print(f"[MISSED-ESCALATE] seq={esc_seq} plan={p_name} reason={m_reason}", flush=True)
+                    _push_feishu_async(
+                        title="🚨 漏服超时升级告警",
+                        detail=f"{m_reason}，老人长时间未完成操作，请家属尽快电话关心确认！",
+                        level="red",
+                        item="超时未响应",
+                        plan_name=p_name,
+                    )
+
             seq = rem.get("voice_seq")
             msg = str(rem.get("message") or "").strip()
             if isinstance(seq, int):

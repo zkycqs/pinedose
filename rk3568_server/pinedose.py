@@ -372,6 +372,18 @@ class PineDoseManager:
                 "category": p_cat,
             }
 
+    def mark_log_feishu_sent(self, log_id: Optional[int], sent: bool = True) -> bool:
+        """真实落库更新 intake_logs.feishu_sent 状态，杜绝写死 0。"""
+        if not log_id:
+            return False
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE intake_logs SET feishu_sent = ? WHERE id = ?",
+                (1 if sent else 0, int(log_id)),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
     def get_dashboard_data(self) -> Dict:
         """返回大屏与语音自查所需的完整今日计划、进度与防呆统计。"""
         today = self._today_str()
