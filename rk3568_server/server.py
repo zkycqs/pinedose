@@ -57,6 +57,17 @@ class PineSentryApp:
         self.feishu_webhook_override = ""
         self._reminder_lock = threading.Lock()
         self._reminder_stop = threading.Event()
+        self._visual_gate_lock = threading.Lock()
+        self._visual_gate: Dict = {
+            "updated_ts": 0.0,
+            "stage": "idle",
+            "emit": "none",
+            "status": "idle",
+            "plan_name": "",
+            "observed_item": "",
+            "reason": "",
+            "message": "",
+        }
         self._fired_slots = set()  # (YYYY-MM-DD, plan_name, HH:MM) 防止同一分钟重复触发
         self._udp_pkts_at_search_start = 0
         self.reminder: Dict = {
@@ -169,9 +180,9 @@ class PineSentryApp:
 
         if present:
             if p_cat == "water":
-                msg = "该喝水啦，喝口水润润嗓子吧。"
+                msg = "该喝水啦。"
             else:
-                msg = "该吃药啦，请拿蓝绿标签那瓶，喝水送服。"
+                msg = "该吃药啦，拿蓝绿瓶。"
             with self._reminder_lock:
                 self.reminder["state"] = "waiting_intake"
                 self.reminder["plan_name"] = p_name
@@ -194,9 +205,9 @@ class PineSentryApp:
                 pass
         else:
             if p_cat == "water":
-                msg = "喂，你在不在呀？到喝水时间啦，我正慢慢转过来找你呢，快过来喝口温水润润嗓子吧！"
+                msg = "该喝水啦，你在哪呢？"
             else:
-                msg = "喂，你在不在呀？到点该吃日常降压药啦，我正慢慢转过来四处找你呢，听到的话快过来吃药吧！"
+                msg = "该吃药啦，你在哪呢？"
             udp_pkts = self.udp_receiver.get_status().get("packets_ok", 0) if self.udp_receiver else 0
             with self._reminder_lock:
                 self._udp_pkts_at_search_start = udp_pkts
@@ -225,9 +236,9 @@ class PineSentryApp:
             p_cat = self.reminder.get("category", "medicine")
             p_hint = self.reminder["bottle_hint"]
             if p_cat == "water":
-                msg = "找到人了！快喝口水吧。"
+                msg = "找到你了，喝口水吧。"
             else:
-                msg = "找到人了！该吃药了，请拿蓝绿标签那瓶。"
+                msg = "找到你了，该吃药了。"
             self.reminder["state"] = "waiting_intake"
             self.reminder["message"] = msg
             self.reminder["voice_seq"] += 1
@@ -278,7 +289,7 @@ class PineSentryApp:
             self._search_call_count = 1
             self.reminder["state"] = "searching"
             # 只更新界面文字、不递增 voice_seq，避免反复自动搜寻时反复大声呼叫打扰
-            self.reminder["message"] = f"没看清你在哪里啦，我继续转一圈找找（{p_name or '提醒'}）。"
+            self.reminder["message"] = "没看到人，继续找找。"
             self.reminder["updated_at"] = time.strftime("%H:%M:%S")
         self.gimbal.set_idle_release_delay(5.0)
         self.gimbal.start_look_around(speed_dps=32.0)
@@ -317,9 +328,9 @@ class PineSentryApp:
                             p_name = self.reminder["plan_name"]
                         if cnt < 4 and (now_m - last_c) >= 6.5:
                             calls = [
-                                "我还在四处找你呢，到点该吃药啦，记得拿蓝绿标签那一瓶，听到快过来哦！",
-                                "喂，你在哪里呀？该吃药了，我再慢慢转一圈找找你，可别忘啦！",
-                                "最后再喊一声哦，记得回来吃药喝水，我在桌前一直等你呢！",
+                                "该吃药了，快过来吧。",
+                                "别忘了吃药哦。",
+                                "记得回来吃药。",
                             ]
                             next_msg = calls[min(cnt - 1, len(calls) - 1)]
                             with self._reminder_lock:
@@ -357,9 +368,9 @@ class PineSentryApp:
                             if ws > 0 and (not nudged) and (time.monotonic() - ws) >= 35.0:
                                 p_cat = self.reminder.get("category", "medicine")
                                 self.reminder["message"] = (
-                                    "还没喝水哦，快喝口温水润润嗓子吧。"
+                                    "还没喝水哦。"
                                     if p_cat == "water"
-                                    else "还没吃药哦，记得拿蓝绿瓶吃药喝水。"
+                                    else "还没吃药哦。"
                                 )
                                 self.reminder["voice_seq"] += 1
                                 self.reminder["updated_at"] = time.strftime("%H:%M:%S")
@@ -375,7 +386,7 @@ class PineSentryApp:
                         with self._reminder_lock:
                             self._auto_privacy_due = 0.0
                             self.reminder["auto_privacy_sec"] = 0
-                            self.reminder["message"] = "打卡完成，我面壁休息啦。"
+                            self.reminder["message"] = "休息啦。"
                             self.reminder["voice_seq"] += 1
                             self.reminder["updated_at"] = time.strftime("%H:%M:%S")
                             if self._demo_chain_water_sec > 0:
@@ -428,7 +439,156 @@ class PineSentryApp:
     def get_feishu_webhook(self) -> str:
         return (self.feishu_webhook_override or config.FEISHU_WEBHOOK_URL).strip()
 
+    def update_visual_gate(self, data: Dict) -> Dict:
+        """同步后台视觉守门员（MiniCPM-V + AprilTag + FSM）的最新判定快照，供 O5.5 降权工具查询。"""
+        with self._visual_gate_lock:
+            self._visual_gate = {
+                "updated_ts": time.time(),
+                "stage": str(data.get("stage", "") or "idle").strip(),
+                "emit": str(data.get("emit", "") or "none").strip(),
+                "status": str(data.get("status", "") or "idle").strip(),
+                "plan_name": str(data.get("plan_name", "") or "").strip(),
+                "observed_item": str(data.get("observed_item", "") or "").strip(),
+                "reason": str(data.get("reason", "") or "").strip(),
+                "message": str(data.get("message", "") or "").strip(),
+            }
+            return dict(self._visual_gate)
+
+    def handle_o5_verify_request(self, data: Dict) -> Dict:
+        """O5.5 降权核验入口：剥夺前台对话模型直接拍板打卡权限，仅依据后台视觉守门员证据池裁决。"""
+        req_plan = str(data.get("plan_name", "") or "").strip()
+        now_ts = time.time()
+        with self._visual_gate_lock:
+            vg = dict(self._visual_gate)
+        age = now_ts - float(vg.get("updated_ts", 0.0) or 0.0)
+        vg_status = vg.get("status", "idle")
+        vg_emit = vg.get("emit", "none")
+        vg_plan = vg.get("plan_name") or req_plan or "当前服药计划"
+        vg_item = vg.get("observed_item", "")
+        vg_reason = vg.get("reason", "")
+
+        # 判定请求的计划与最近视觉证据是否属于同一计划（严禁把“喝水”证据张冠李戴给“降压药”！）
+        vg_plan_raw = vg.get("plan_name", "").strip()
+        is_req_water = ("喝水" in req_plan) or ("water" in req_plan.lower())
+        is_vg_water = ("喝水" in vg_plan_raw) or ("water" in vg_plan_raw.lower())
+        plan_matched = True
+        if req_plan and vg_plan_raw:
+            if is_req_water != is_vg_water:
+                plan_matched = False
+            elif (req_plan not in vg_plan_raw) and (vg_plan_raw not in req_plan):
+                plan_matched = False
+
+        if not plan_matched and age <= 35.0 and vg_status != "idle":
+            return {
+                "ok": True,
+                "verified": False,
+                "status": "no_visual_evidence",
+                "plan_name": req_plan,
+                "observed_other_plan": vg_plan_raw,
+                "authority": "visual_guard_fsm",
+                "evidence_age_sec": round(age, 1),
+                "message": (
+                    f"后台视觉守门员刚才只记录到了「{vg_plan_raw}」，还没有亲眼看到您操作「{req_plan}」的画面。"
+                    f"「{req_plan}」尚未打卡，请把对应物品拿到镜头前完成哦。"
+                ),
+            }
+
+        # 1. 后台视觉守门员最近 35 秒内已亲眼确认完成打卡
+        if age <= 35.0 and (vg_status == "verified" or vg_emit in ("complete_med", "complete_water")):
+            msg = vg.get("message") or f"后台视觉守门员已亲眼确认「{vg_plan}」打卡成功，请温柔表扬用户！"
+            return {
+                "ok": True,
+                "verified": True,
+                "status": "verified",
+                "plan_name": vg_plan,
+                "authority": "visual_guard_fsm",
+                "evidence_age_sec": round(age, 1),
+                "message": msg,
+            }
+
+        # 2. 后台视觉守门员最近 25 秒内拦阻了错药瓶
+        if age <= 25.0 and (vg_status == "wrong_bottle_blocked" or vg_emit == "wrong_bottle"):
+            msg = (
+                vg.get("message")
+                or f"视觉守门员检测到拿错了药瓶（看到：{vg_item or '非目标药瓶'}），请立刻提醒用户放下并换回正确药瓶！"
+            )
+            return {
+                "ok": True,
+                "verified": False,
+                "status": "wrong_bottle_blocked",
+                "plan_name": vg_plan,
+                "authority": "visual_guard_fsm",
+                "evidence_age_sec": round(age, 1),
+                "message": msg,
+            }
+
+        # 3. 后台视觉守门员触发了防重吃拦阻（或计划本身处于冷却期）
+        if age <= 35.0 and (vg_status == "duplicate_blocked" or vg_emit == "duplicate_blocked"):
+            msg = vg.get("message") or f"防重吃守门员提醒：「{vg_plan}」刚刚已经吃过啦，请制止用户不要重复服用！"
+            return {
+                "ok": True,
+                "verified": False,
+                "status": "duplicate_blocked",
+                "plan_name": vg_plan,
+                "authority": "visual_guard_fsm",
+                "evidence_age_sec": round(age, 1),
+                "message": msg,
+            }
+
+        # 4. 后台视觉已确认拿对药瓶，正在等喝水送服
+        if age <= 35.0 and vg_emit in ("open_med_armed", "corrected_bottle"):
+            return {
+                "ok": True,
+                "verified": False,
+                "status": "waiting_water",
+                "plan_name": vg_plan,
+                "authority": "visual_guard_fsm",
+                "evidence_age_sec": round(age, 1),
+                "message": f"视觉守门员已确认您拿对了「{vg_plan}」，请提醒用户喝水送服，喝完后系统会自动完成打卡。",
+            }
+
+        # 5. 后台视觉正在观察喝水，等待放下杯子
+        if age <= 20.0 and vg_emit == "water_drinking_armed":
+            return {
+                "ok": True,
+                "verified": False,
+                "status": "waiting_put_down",
+                "plan_name": vg_plan,
+                "authority": "visual_guard_fsm",
+                "evidence_age_sec": round(age, 1),
+                "message": "视觉守门员看到您正在喝水，放下杯子后系统就会自动记录完成。",
+            }
+
+        # 6. 瓶身标签被手指遮挡看不清
+        if age <= 20.0 and vg_emit in ("unclear", "unclear_soft"):
+            return {
+                "ok": True,
+                "verified": False,
+                "status": "unclear",
+                "plan_name": vg_plan,
+                "authority": "visual_guard_fsm",
+                "evidence_age_sec": round(age, 1),
+                "message": "视觉守门员暂时没看清瓶身标签，请提醒用户把药瓶标签转正面向镜头。",
+            }
+
+        # 7. 默认兜底：严禁仅凭口头声称打卡（眼见为实铁律）
+        return {
+            "ok": True,
+            "verified": False,
+            "status": "no_visual_evidence",
+            "plan_name": vg_plan,
+            "authority": "visual_guard_fsm",
+            "evidence_age_sec": round(age, 1) if vg.get("updated_ts") else -1,
+            "reason": vg_reason,
+            "message": (
+                f"后台视觉守门员还没有亲眼看到您操作「{vg_plan}」或喝水的画面。"
+                "为防止漏吃、吃错或糊涂重吃，系统不能仅凭口头打卡；请把药瓶或水杯拿到镜头前完成，守门员看到后会自动打卡。"
+            ),
+        }
+
     def build_status(self) -> Dict:
+        with self._visual_gate_lock:
+            vg_snap = dict(self._visual_gate)
         return {
             "ok": True,
             "uptime_sec": round(time.time() - self.started_ts, 1),
@@ -436,6 +596,7 @@ class PineSentryApp:
             "stats": self.storage.get_summary(),
             "dose": self.dose.get_dashboard_data(),
             "reminder": self.get_reminder_status(),
+            "visual_gate": vg_snap,
             "udp": self.udp_receiver.get_status() if self.udp_receiver else {"enabled": False, "port": 0, "packets_ok": 0},
             "feishu_configured": bool(self.get_feishu_webhook()),
         }
@@ -471,6 +632,20 @@ class PineSentryApp:
 
         # 同步记入端云省流时间线
         status = res.get("status", "")
+        if source != "o5-harness" and status in ("verified", "wrong_bottle_blocked", "duplicate_blocked"):
+            p_name_resolved = res.get("plan_name") or str(data.get("plan_name", ""))
+            vg_msg = str(res.get("message", ""))
+            if status == "verified" and ("喝水" in p_name_resolved or res.get("category") == "water"):
+                vg_msg = "喝水打卡成功！"
+            self.update_visual_gate({
+                "stage": status,
+                "emit": status,
+                "status": status,
+                "plan_name": p_name_resolved,
+                "observed_item": str(data.get("observed_bottle", "")),
+                "reason": str(data.get("vlm_verdict", "")),
+                "message": vg_msg,
+            })
         if status in ("verified", "wrong_bottle_blocked", "duplicate_blocked"):
             g_st = self.gimbal.get_status()
             severity = "info" if status == "verified" else "warning"
@@ -889,8 +1064,44 @@ def make_handler(app: PineSentryApp):
                     )
                     return
 
-                if path == "/api/tools/verify_intake":
-                    res = app.execute_verify_intake(data, source="o5-harness")
+                if path == "/api/internal/visual_gate":
+                    snap = app.update_visual_gate(data)
+                    self._send_json(200, {"ok": True, "visual_gate": snap})
+                    return
+
+                if path == "/api/system/sync_time":
+                    # 接收 PC 中继桥推送的精准时间，自动校准无外网/无 RTC 电池的鲁班猫2 系统时钟
+                    import subprocess
+                    target_str = str(data.get("time_str", "") or "").strip()
+                    epoch = data.get("epoch")
+                    before_str = time.strftime("%Y-%m-%d %H:%M:%S")
+                    synced = False
+                    err_msg = ""
+                    try:
+                        if epoch is not None and abs(float(epoch) - time.time()) <= 5.0:
+                            synced = True
+                        elif target_str and os.name != "nt":
+                            cp = subprocess.run(["date", "-s", target_str], capture_output=True, text=True, timeout=4)
+                            synced = (cp.returncode == 0)
+                            if not synced:
+                                err_msg = (cp.stderr or cp.stdout or "").strip()
+                    except Exception as exc:
+                        err_msg = str(exc)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": synced or (os.name == "nt"),
+                            "synced": synced,
+                            "before": before_str,
+                            "after": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "error": err_msg,
+                        },
+                    )
+                    return
+
+                if path in ("/api/tools/request_verify_intake", "/api/tools/verify_intake"):
+                    # 双模安全降权：O5.5 语音管家不得直接拍板打卡，必须由后端视觉守门员证据池裁决
+                    res = app.handle_o5_verify_request(data)
                     self._send_json(200, res)
                     return
 

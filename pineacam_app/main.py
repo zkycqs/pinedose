@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time as pytime
@@ -40,12 +41,13 @@ VLM_BRIDGE_URL = os.environ.get("PINEDOSE_VLM_URL", f"http://{GIMBAL_HOST}:18081
 APRILTAG_EVENT_URL = VLM_BRIDGE_URL.replace("/api/vlm_verify", "/api/apriltag_event")
 STATUS_BRIDGE_URL = os.environ.get("PINEDOSE_STATUS_URL", f"http://{GIMBAL_HOST}:18080/api/status")
 MJPEG_PORT = int(os.environ.get("PINEDOSE_MJPEG_PORT", "8091"))
+MODE_SWITCH_SH = os.path.join(APP_DIR, "mode_switch.sh")
 
 
 class MjpegStreamServer:
     """轻量 MJPEG 视频流 + 实时在线 PID 调参服务。"""
 
-    def __init__(self, port: int, on_get_tune=None, on_set_tune=None):
+    def __init__(self, port: int, on_get_tune=None, on_set_tune=None, on_mode_action=None):
         self.port = int(port)
         self._cond = threading.Condition()
         self._latest = b""
@@ -53,6 +55,7 @@ class MjpegStreamServer:
         self._thread = None
         self._on_get_tune = on_get_tune
         self._on_set_tune = on_set_tune
+        self._on_mode_action = on_mode_action
 
     def update(self, jpeg_bytes: bytes):
         if not jpeg_bytes:
@@ -116,6 +119,9 @@ class MjpegStreamServer:
                 if self.path == "/api/tune" and ref._on_get_tune:
                     self._send_json(200, {"ok": True, "tune": ref._on_get_tune()})
                     return
+                if self.path == "/api/mode/status" and ref._on_mode_action:
+                    self._send_json(200, ref._on_mode_action("status", {}))
+                    return
                 self.send_error(404)
 
             def do_POST(self):
@@ -128,6 +134,20 @@ class MjpegStreamServer:
                         data = {}
                     updated = ref._on_set_tune(data if isinstance(data, dict) else {})
                     self._send_json(200, {"ok": True, "tune": updated})
+                    return
+                if self.path in ("/api/mode/exit", "/api/mode/resume") and ref._on_mode_action:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    raw = self.rfile.read(min(length, 16384)) if length > 0 else b"{}"
+                    try:
+                        data = json.loads(raw.decode("utf-8"))
+                    except Exception:
+                        data = {}
+                    if self.path == "/api/mode/exit":
+                        act = "disable" if bool((data or {}).get("disable_autostart", True)) else "once"
+                    else:
+                        act = "enable"
+                    res = ref._on_mode_action(act, data if isinstance(data, dict) else {})
+                    self._send_json(200, res)
                     return
                 self.send_error(404)
 
@@ -500,8 +520,45 @@ def main():
                         pass
             return _get_tune()
 
+        exit_mode_state = {"pending": False, "label": ""}
+
+        def _on_mode_action(action: str, data: dict):
+            """通过独立 transient systemd 单元执行模式切换脚本，避免停本服务时把切换脚本一起杀掉。"""
+            if action == "status":
+                try:
+                    out = subprocess.check_output(["/bin/bash", MODE_SWITCH_SH, "status"], timeout=10)
+                    d = json.loads(out.decode("utf-8", errors="replace").strip())
+                    d["pending_exit"] = bool(exit_mode_state["pending"])
+                    return d
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+            if action not in ("disable", "once", "enable"):
+                return {"ok": False, "error": f"unknown action {action}"}
+            unit_name = f"pinedose-modeswitch-{int(pytime.time() * 1000)}"
+            try:
+                exit_mode_state["pending"] = True
+                exit_mode_state["label"] = "EXITING..." if action in ("disable", "once") else "SWITCHING..."
+                subprocess.Popen(
+                    ["systemd-run", "--quiet", "--collect", f"--unit={unit_name}", "/bin/bash", MODE_SWITCH_SH, action],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                msg_map = {
+                    "disable": "已请求关闭开机自启寻人并切回系统桌面（稍后自动生效）",
+                    "once": "已请求仅本次退出寻人到系统桌面（保留下次开机自启）",
+                    "enable": "已请求恢复开机自启寻人并立即切换回寻人模式",
+                }
+                return {"ok": True, "action": action, "message": msg_map[action]}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
         if MJPEG_PORT > 0:
-            mjpeg = MjpegStreamServer(MJPEG_PORT, on_get_tune=_get_tune, on_set_tune=_set_tune)
+            mjpeg = MjpegStreamServer(
+                MJPEG_PORT,
+                on_get_tune=_get_tune,
+                on_set_tune=_set_tune,
+                on_mode_action=_on_mode_action,
+            )
             mjpeg.start()
 
         last_udp_ts = 0.0
@@ -546,8 +603,19 @@ def main():
             threading.Thread(target=_run, daemon=True).start()
 
         cx_mid, cy_mid = w // 2, h // 2
-        touch_was_pressed = False
         last_touch_toggle_ts = 0.0
+        touch_down_ts = None
+        touch_down_in_exit = False
+
+        def _draw_exit_badge(canvas_img, show_progress=False):
+            """在机身小屏右上角绘制英文退出按钮提示（板端内置点阵字体仅支持 ASCII）。"""
+            try:
+                label = "EXIT..." if (show_progress or exit_mode_state["pending"]) else "X EXIT"
+                canvas_img.draw_rect(w - 118, 6, 110, 28, color=image.COLOR_BLACK, thickness=-1)
+                canvas_img.draw_rect(w - 118, 6, 110, 28, color=image.COLOR_RED, thickness=1)
+                canvas_img.draw_string(w - 108, 12, label, color=image.COLOR_RED if not (show_progress or exit_mode_state["pending"]) else image.COLOR_YELLOW, scale=1.15, thickness=1)
+            except Exception:
+                pass
 
         while not app.need_exit():
             img = cam.read()
@@ -748,8 +816,10 @@ def main():
                         detected=obs.detected,
                         status_text=cur_text,
                     )
+                    _draw_exit_badge(face_img)
                     disp.show(face_img)
                 else:
+                    _draw_exit_badge(img)
                     img.draw_string(w - 154, h - 30, "TAP: EYES", color=image.COLOR_YELLOW, scale=1.1, thickness=2)
                     disp.show(img)
 
@@ -760,14 +830,24 @@ def main():
                 except Exception:
                     pass
 
-            # 触摸屏单击一键切换「大眼睛表情脸」↔「实时画面」（带防抖，不再误触退出）
+            # 触摸屏交互：右上角「X EXIT」点一下、或任意位置长按 1.5s → 退出自启寻人并回系统桌面；
+            # 其他区域短按照旧切换「大眼睛表情脸」↔「实时画面」。
             if ts is not None:
-                _, _, pressed = ts.read()
-                if pressed and (not touch_was_pressed) and (now - last_touch_toggle_ts >= 0.45):
-                    last_touch_toggle_ts = now
-                    with face_lock:
-                        face_state["ui_mode"] = "camera" if face_state["ui_mode"] == "eyes" else "eyes"
-                touch_was_pressed = bool(pressed)
+                try:
+                    tx, ty, pressed = ts.read()
+                except Exception:
+                    tx, ty, pressed = 0, 0, False
+                if pressed:
+                    if touch_down_ts is None:
+                        touch_down_ts = now
+                else:
+                    if touch_down_ts is not None:
+                        held = now - touch_down_ts
+                        if held < 1.5 and (now - last_touch_toggle_ts >= 0.45):
+                            last_touch_toggle_ts = now
+                            with face_lock:
+                                face_state["ui_mode"] = "camera" if face_state["ui_mode"] == "eyes" else "eyes"
+                    touch_down_ts = None
     finally:
         status_stop.set()
         if mjpeg is not None:

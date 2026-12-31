@@ -9,6 +9,7 @@ import datetime
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from typing import Dict, List, Optional
 
@@ -24,6 +25,10 @@ class TelemetryStorage:
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         os.makedirs(self.snapshot_dir, exist_ok=True)
         self._lock = threading.Lock()
+        self._pending_local_frames = 0
+        self._pending_local_suspects = 0
+        self._last_flush_ts = time.monotonic()
+        self._flush_interval_sec = 5.0
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -96,12 +101,14 @@ class TelemetryStorage:
             f.write(img_bytes)
         return filename
 
-    def record_heartbeat(self, local_frames_delta: int = 1, local_suspects_delta: int = 0) -> Dict:
-        """记录端侧 0-Token 巡检帧数增量。"""
-        lf = max(0, int(local_frames_delta))
-        ls = max(0, int(local_suspects_delta))
+    def _flush_pending_locked(self, conn: Optional[sqlite3.Connection] = None):
+        """将内存中聚合的 0-Token 巡检帧计数批量落盘，大幅降低 eMMC 写磨损。"""
+        if self._pending_local_frames == 0 and self._pending_local_suspects == 0:
+            return
+        lf = self._pending_local_frames
+        ls = self._pending_local_suspects
         now = self._now_str()
-        with self._lock, self._connect() as conn:
+        if conn is not None:
             conn.execute(
                 """
                 UPDATE stats
@@ -112,7 +119,38 @@ class TelemetryStorage:
                 """,
                 (lf, ls, now),
             )
-            conn.commit()
+        else:
+            with self._connect() as c:
+                c.execute(
+                    """
+                    UPDATE stats
+                    SET local_frames = local_frames + ?,
+                        local_suspects = local_suspects + ?,
+                        updated_at = ?
+                    WHERE id = 1
+                    """,
+                    (lf, ls, now),
+                )
+                c.commit()
+        self._pending_local_frames = 0
+        self._pending_local_suspects = 0
+        self._last_flush_ts = time.monotonic()
+
+    def flush(self):
+        """主动刷盘（服务优雅退出时调用）。"""
+        with self._lock:
+            self._flush_pending_locked()
+
+    def record_heartbeat(self, local_frames_delta: int = 1, local_suspects_delta: int = 0) -> Dict:
+        """记录端侧 0-Token 巡检帧数增量（内存聚合 + 每 5 秒批量落盘，防止 20Hz eMMC 写风暴）。"""
+        lf = max(0, int(local_frames_delta))
+        ls = max(0, int(local_suspects_delta))
+        with self._lock:
+            self._pending_local_frames += lf
+            self._pending_local_suspects += ls
+            now_m = time.monotonic()
+            if (now_m - self._last_flush_ts) >= self._flush_interval_sec or self._pending_local_frames >= 200:
+                self._flush_pending_locked()
         return self.get_summary()
 
     def record_event(
@@ -146,6 +184,7 @@ class TelemetryStorage:
         susp_inc = 1 if cloud_invoked else 0
 
         with self._lock, self._connect() as conn:
+            self._flush_pending_locked(conn)
             cur = conn.execute(
                 """
                 INSERT INTO events (
@@ -202,11 +241,14 @@ class TelemetryStorage:
         }
 
     def get_summary(self) -> Dict:
-        """获取省流统计摘要与 Token 节省率。"""
-        with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT * FROM stats WHERE id = 1").fetchone()
+        """获取省流统计摘要与 Token 节省率（合并内存中尚未刷盘的巡检帧增量）。"""
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute("SELECT * FROM stats WHERE id = 1").fetchone()
+            pend_f = self._pending_local_frames
+            pend_s = self._pending_local_suspects
 
-        local_frames = int(row["local_frames"])
+        local_frames = int(row["local_frames"]) + pend_f
         cloud_calls = int(row["cloud_calls"])
         tokens_used = int(row["tokens_used"])
         total_frames = local_frames + cloud_calls
@@ -223,7 +265,7 @@ class TelemetryStorage:
 
         return {
             "local_frames": local_frames,
-            "local_suspects": int(row["local_suspects"]),
+            "local_suspects": int(row["local_suspects"]) + pend_s,
             "cloud_calls": cloud_calls,
             "false_positives_filtered": int(row["false_positives_filtered"]),
             "confirmed_alerts": int(row["confirmed_alerts"]),
@@ -269,6 +311,9 @@ class TelemetryStorage:
     def reset(self) -> Dict:
         now = self._now_str()
         with self._lock, self._connect() as conn:
+            self._pending_local_frames = 0
+            self._pending_local_suspects = 0
+            self._last_flush_ts = time.monotonic()
             conn.execute("DELETE FROM events")
             conn.execute(
                 """

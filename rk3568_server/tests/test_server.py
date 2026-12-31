@@ -222,9 +222,9 @@ class TestHttpServerAndO5Tools(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("降压片", res["message"])
 
-        # 3. 故意拿错药瓶 -> 触发防吃错药拦阻 + 摇头动作
+        # 3. 后台视觉守门员检测到拿错药瓶 -> 触发防吃错药拦阻 + 摇头动作
         code, res = self._post_json(
-            "/api/tools/verify_intake",
+            "/api/dose/verify",
             {
                 "plan_name": "降压片",
                 "observed_bottle": "红色维生素瓶",
@@ -237,9 +237,9 @@ class TestHttpServerAndO5Tools(unittest.TestCase):
         self.assertEqual(res["status"], "wrong_bottle_blocked")
         self.assertEqual(res["action"], "shake")
 
-        # 4. 正确吃药 -> 眼见为实打卡通过 + 开心点头
+        # 4. 后台视觉守门员确认正确吃药 -> 眼见为实打卡通过 + 开心点头
         code, res = self._post_json(
-            "/api/tools/verify_intake",
+            "/api/dose/verify",
             {
                 "plan_name": "降压片",
                 "observed_bottle": "蓝色圆瓶",
@@ -252,9 +252,9 @@ class TestHttpServerAndO5Tools(unittest.TestCase):
         self.assertEqual(res["status"], "verified")
         self.assertEqual(res["action"], "nod")
 
-        # 5. 短时间内再次吃同一种药 -> 触发防糊涂重吃拦阻 + 摇头
+        # 5. 后台视觉守门员检测到短时间内再次吃同一种药 -> 触发防糊涂重吃拦阻 + 摇头
         code, res = self._post_json(
-            "/api/tools/verify_intake",
+            "/api/dose/verify",
             {
                 "plan_name": "降压片",
                 "observed_bottle": "蓝色圆瓶",
@@ -273,6 +273,79 @@ class TestHttpServerAndO5Tools(unittest.TestCase):
         self.assertIn("降压片已吃1次", res["message"])
         self.assertEqual(res["dose"]["wrong_bottle_blocked"], 1)
         self.assertEqual(res["dose"]["duplicate_blocked"], 1)
+
+    def test_o5_verify_downgrade_requires_visual_evidence(self):
+        """验证双模安全降权：O5.5 语音管家不能仅凭口头拍板打卡，必须依据后台视觉守门员证据池裁决。"""
+        # 1. 无视觉证据时，O5.5 即使传 swallowed=True 也绝不能写库打卡
+        code, res = self._post_json(
+            "/api/tools/request_verify_intake",
+            {"plan_name": "日常降压药", "swallowed": True},
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(res["verified"])
+        self.assertEqual(res["status"], "no_visual_evidence")
+
+        # 兼容旧路径 /api/tools/verify_intake 同样被安全降权
+        code, res2 = self._post_json(
+            "/api/tools/verify_intake",
+            {"plan_name": "日常降压药", "swallowed": True},
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(res2["verified"])
+        self.assertEqual(res2["status"], "no_visual_evidence")
+
+        # 2. 后台视觉守门员上报拿错药瓶 -> O5.5 查询拿到拦阻结论
+        code, _ = self._post_json(
+            "/api/internal/visual_gate",
+            {
+                "stage": "wrong_bottle",
+                "emit": "wrong_bottle",
+                "status": "wrong_bottle_blocked",
+                "plan_name": "日常降压药",
+                "observed_item": "橙黄标签瓶",
+                "reason": "标签颜色不匹配",
+            },
+        )
+        self.assertEqual(code, 200)
+        code, res3 = self._post_json("/api/tools/request_verify_intake", {"plan_name": "日常降压药"})
+        self.assertEqual(code, 200)
+        self.assertFalse(res3["verified"])
+        self.assertEqual(res3["status"], "wrong_bottle_blocked")
+
+        # 3. 后台视觉守门员亲眼确认喝水打卡 -> O5.5 查“日常降压药”绝不能被喝水证据张冠李戴！
+        code, w_res = self._post_json(
+            "/api/dose/water",
+            {"cups": 1, "observed_bottle": "白色水杯", "trigger_gimbal": False},
+        )
+        self.assertEqual(code, 200)
+        code, res_cross = self._post_json("/api/tools/request_verify_intake", {"plan_name": "日常降压药"})
+        self.assertEqual(code, 200)
+        self.assertFalse(res_cross["verified"])
+        self.assertEqual(res_cross["status"], "no_visual_evidence")
+        self.assertIn("日常主动喝水", res_cross["message"])
+        # 查“日常主动喝水”则正确返回 verified=True 且文案为喝水打卡成功
+        code, res_w = self._post_json("/api/tools/request_verify_intake", {"plan_name": "日常主动喝水"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res_w["verified"])
+        self.assertIn("喝水", res_w["message"])
+
+        # 4. 后台视觉守门员亲眼确认吃药打卡 -> O5.5 查询返回已核验通过
+        code, v_res = self._post_json(
+            "/api/dose/verify",
+            {
+                "plan_name": "日常降压药",
+                "observed_bottle": "蓝绿标签白盖药瓶",
+                "bottle_mismatch": False,
+                "swallowed": True,
+                "trigger_gimbal": False,
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(v_res["status"], "verified")
+        code, res4 = self._post_json("/api/tools/request_verify_intake", {"plan_name": "日常降压药"})
+        self.assertEqual(code, 200)
+        self.assertTrue(res4["verified"])
+        self.assertEqual(res4["status"], "verified")
 
     def test_o5_tools_and_release(self):
         code, res = self._post_json("/api/tools/set_gimbal", {"pan": 120, "tilt": 80, "reason": "看左侧桌面"})
@@ -397,7 +470,7 @@ class TestHttpServerAndO5Tools(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])
         self.assertEqual(res["reminder"]["state"], "searching")
-        self.assertIn("在不在", res["message"])
+        self.assertIn("你在哪呢", res["message"])
         plan_name = res["reminder"]["plan_name"]
         seq1 = res["reminder"]["voice_seq"]
 
@@ -407,7 +480,7 @@ class TestHttpServerAndO5Tools(unittest.TestCase):
         self.assertTrue(found["changed"])
         self.assertEqual(found["reminder"]["state"], "waiting_intake")
         self.assertGreater(found["reminder"]["voice_seq"], seq1)
-        self.assertIn("找到人了", found["message"])
+        self.assertIn("找到你了", found["message"])
 
         # 3. 眼见为实打卡通过 -> 自动归回 idle
         code, ver = self._post_json(

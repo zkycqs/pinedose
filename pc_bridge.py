@@ -40,7 +40,15 @@ CURRENT_VOLUME = 65  # 0~100 黑松果喇叭播报音量百分比
 # 全局唯一音色（豆包风清亮女声）：所有播报、自动提醒、缓存预热一律使用，严禁被请求或克隆覆盖
 FIXED_VOICE_STYLE = "A bright, clear, warm young Chinese female voice in her early 20s, natural conversational and friendly tone, slightly cheerful, smooth and moderate pace"
 CURRENT_VOICE_STYLE = FIXED_VOICE_STYLE
-ALLOW_CLONE_VOICE = False          # 关闭声音克隆切换，避免一句一个音色
+FIXED_REF_WAV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixed_voice_ref.wav")
+FIXED_REF_AUDIO_B64 = ""
+if os.path.exists(FIXED_REF_WAV_PATH):
+    try:
+        with open(FIXED_REF_WAV_PATH, "rb") as _rf:
+            FIXED_REF_AUDIO_B64 = "data:audio/wav;base64," + base64.b64encode(_rf.read()).decode("ascii")
+    except Exception:
+        FIXED_REF_AUDIO_B64 = ""
+ALLOW_CLONE_VOICE = False          # 关闭外部克隆覆盖，全局统一锁定 fixed_voice_ref.wav 母带音色
 ALLOW_LOCAL_TTS_FALLBACK = False   # 关闭 Windows 本地机械语音回退，宁可重试/跳过也不用异音色播报
 CLONE_REF_AUDIO_B64 = ""  # data:audio/wav;base64,... 若非空则启用 VoxCPM2 声音克隆
 CLONE_REF_NAME = ""
@@ -75,24 +83,34 @@ LOCAL_FAST_LOCK = threading.Lock()
 PENDING_WATER_EVIDENCE = {"observed": "水杯", "reason": "已亲眼看到喝水并放下杯子", "img_b64": ""}
 PENDING_WATER_LOCK = threading.Lock()
 PREWARM_VOICE_TEXTS = [
-    "该吃药啦，请拿蓝绿标签那瓶，喝水送服。",
-    "喂，你在不在呀？到点该吃日常降压药啦，我正慢慢转过来四处找你呢，听到的话快过来吃药吧！",
-    "我还在四处找你呢，到点该吃药啦，记得拿蓝绿标签那一瓶，听到快过来哦！",
-    "找到人了！该吃药了，请拿蓝绿标签那瓶。",
-    "还没吃药哦，记得拿蓝绿瓶吃药喝水。",
-    "该喝水啦，喝口水润润嗓子吧。",
-    "喂，你在不在呀？到喝水时间啦，我正慢慢转过来找你呢，快过来喝口温水润润嗓子吧！",
-    "找到人了！快喝口水吧。",
-    "拿错啦，换蓝绿那瓶！",
-    "刚刚吃过啦，不用再吃哦！",
-    "没看清标签，转过来我看一眼。",
+    "该吃药啦，拿蓝绿瓶。",
+    "该吃药啦，你在哪呢？",
+    "该吃药了，快过来吧。",
+    "别忘了吃药哦。",
+    "记得回来吃药。",
+    "找到你了，该吃药了。",
+    "还没吃药哦。",
+    "该喝水啦。",
+    "该喝水啦，你在哪呢？",
+    "找到你了，喝口水吧。",
+    "还没喝水哦。",
+    "没看到人，继续找找。",
+    "拿错啦，换蓝绿瓶！",
+    "刚吃过啦，别重复吃。",
+    "刚吃过药，喝水记上啦。",
+    "没看清，转一下瓶身。",
+    "拿对了，请喝水送服。",
+    "换对啦，喝水送服。",
     "吃药打卡成功！",
     "喝水打卡成功！",
-    "打卡完成，我面壁休息啦。",
-    "标签没看清，转过来我看看。",
-    "换对啦！请喝水送服。",
+    "休息啦。",
 ]
 LAST_UNCLEAR_TS = 0.0
+# 防 HTTP 429 限流退避：连续 >=3 次空手/托腮(ignore)时自动降频到 4.5s 一次，命中 429 时额外退避 12s
+VLM_CONSEC_IGNORE = 0
+VLM_LAST_CALL_TS = 0.0
+VLM_RATE_LIMIT_UNTIL = 0.0
+VLM_IDLE_BACKOFF_SEC = 4.5
 BLACKBOX = RollingBlackbox(
     video_url=f"http://{PINEACAM_HOST}:8091/video",
     rk_status_url=f"http://{TARGET_HOST}:{TARGET_HTTP_PORT}/api/status",
@@ -280,13 +298,18 @@ def synthesize_voxcpm_wav(text: str, style: str = "") -> bytes:
         raise RuntimeError("未配置 MAP_API_KEY")
 
     clean_text = text.strip()
-    use_clone = ALLOW_CLONE_VOICE and bool(CLONE_REF_AUDIO_B64)
+    use_fixed_ref = bool(FIXED_REF_AUDIO_B64)
+    use_clone = (not use_fixed_ref) and ALLOW_CLONE_VOICE and bool(CLONE_REF_AUDIO_B64)
     style_to_use = FIXED_VOICE_STYLE if not ALLOW_CLONE_VOICE else (style or FIXED_VOICE_STYLE)
-    if use_clone:
+    if use_fixed_ref:
+        # 全局母带锁音：所有句子共用同一段 zh-female-bright.wav 参考音频，彻底消除 VoxCPM2 每次生成的音色漂移
+        prompt_text = clean_text
+        cache_key = f"LOCKED_REF:zh-female-bright:{clean_text}"
+    elif use_clone:
         prompt_text = clean_text
         cache_key = f"CLONE:{CLONE_REF_NAME}:{clean_text}"
     else:
-        # 音色统一锁定：忽略外部传入的 style，缓存键固定包含唯一音色描述，天然隔离历史异音色缓存
+        # 兜底（无母带文件时）：使用固定风格描述
         if clean_text.startswith("(") or clean_text.startswith("（"):
             prompt_text = clean_text
         else:
@@ -318,7 +341,9 @@ def synthesize_voxcpm_wav(text: str, style: str = "") -> bytes:
         "input": prompt_text,
         "response_format": "wav",
     }
-    if use_clone:
+    if use_fixed_ref:
+        req_body["ref_audio"] = FIXED_REF_AUDIO_B64
+    elif use_clone:
         req_body["ref_audio"] = CLONE_REF_AUDIO_B64
 
     payload = json.dumps(req_body, ensure_ascii=False).encode("utf-8")
@@ -473,6 +498,48 @@ def _lubancat_json(path: str, payload: dict = None) -> dict:
 
 LAST_SPEAK_TEXT = ""
 LAST_SPEAK_TS = 0.0
+PC_SPEAKER_LOCK = threading.Lock()
+
+
+def _play_wav_on_pc(wav_bytes: bytes) -> bool:
+    """在 B1 模式下（松果 CAM 喇叭由 O5.5 独占）通过本机 Windows 扬声器播放同一套 VoxCPM2 WAV。"""
+    try:
+        import winsound
+        with PC_SPEAKER_LOCK:
+            winsound.PlaySound(wav_bytes, winsound.SND_MEMORY)
+        return True
+    except Exception as exc:
+        print(f"[VLM-SPEAK] 本机扬声器播放失败: {exc}", flush=True)
+        return False
+
+
+def _sync_visual_gate_async(
+    stage: str,
+    emit: str,
+    status: str,
+    plan_name: str,
+    observed_item: str = "",
+    reason: str = "",
+    message: str = "",
+):
+    """异步将后台视觉守门员（MiniCPM-V / AprilTag / FSM）的最新裁决同步给鲁班猫2，供 O5.5 降权工具读取。"""
+    payload = {
+        "stage": stage,
+        "emit": emit,
+        "status": status,
+        "plan_name": plan_name,
+        "observed_item": observed_item,
+        "reason": reason,
+        "message": message,
+    }
+
+    def _post():
+        try:
+            _lubancat_json("/api/internal/visual_gate", payload)
+        except Exception:
+            pass
+
+    threading.Thread(target=_post, daemon=True).start()
 
 
 def _speak_async(text: str) -> bool:
@@ -712,11 +779,24 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
         if not VLM_VERIFY_LOCK.acquire(blocking=False):
             return {"ok": True, "skipped": True, "reason": "上一组动作正在云端核验中"}
     try:
+        global VLM_CONSEC_IGNORE, VLM_LAST_CALL_TS, VLM_RATE_LIMIT_UNTIL
         eval_frames = frames_list[:2]
         t_vlm0 = time.monotonic()
+        if t_vlm0 < VLM_RATE_LIMIT_UNTIL:
+            return {"ok": True, "skipped": True, "reason": "云端429限流退避中"}
+        if VLM_CONSEC_IGNORE >= 3 and (t_vlm0 - VLM_LAST_CALL_TS) < VLM_IDLE_BACKOFF_SEC:
+            return {"ok": True, "skipped": True, "reason": "连续空闲(ignore)自动降频节流"}
+        VLM_LAST_CALL_TS = t_vlm0
         plan_name, bottle_hint, plan_dup_blocked, active_rem_cat = _fetch_active_plan_and_dup()
 
-        verdict = call_minicpm_v_verify(eval_frames, plan_name, bottle_hint, hand_crops=crops_list)
+        try:
+            verdict = call_minicpm_v_verify(eval_frames, plan_name, bottle_hint, hand_crops=crops_list)
+        except urllib.error.HTTPError as he:
+            if he.code == 429:
+                VLM_RATE_LIMIT_UNTIL = time.monotonic() + 12.0
+                print("[VLM] 命中 HTTP 429，自动进入 12s 退避冷却", flush=True)
+                return {"ok": False, "skipped": True, "reason": "HTTP 429 rate_limit_backoff"}
+            raise
         vlm_ms = int((time.monotonic() - t_vlm0) * 1000)
         observed = str(verdict.get("observed_item", "")).strip()
         reason = str(verdict.get("reason", "")).strip()
@@ -731,10 +811,23 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
         emit = fsm_out.get("emit", "none")
         cand = fsm_out.get("candidate", "ignore")
         votes = fsm_out.get("votes", 0)
+        if cand == "ignore" and emit == "none":
+            VLM_CONSEC_IGNORE += 1
+        else:
+            VLM_CONSEC_IGNORE = 0
         print(
             f"[VLM-2STAGE {vlm_ms}ms] obj={s1_obj} act={s2_act} -> cand={cand}(v={votes}) emit={emit} item={observed} reason={reason}",
             flush=True,
         )
+        if emit != "none":
+            _sync_visual_gate_async(
+                stage=cand,
+                emit=emit,
+                status="verified" if emit in ("complete_med", "complete_water") else emit,
+                plan_name=fsm_out.get("plan_name") or plan_name,
+                observed_item=observed,
+                reason=reason,
+            )
         BLACKBOX.record_signal("vlm", {
             "frames": len(eval_frames),
             "crops": len(crops_list),
@@ -761,7 +854,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
             # 标签遮挡看不清：首票即允许在 12s 冷却外 0.05s 秒播提示（预热缓存），12s 内不重复啰嗦
             if (now_m - LAST_UNCLEAR_TS) >= 12.0:
                 LAST_UNCLEAR_TS = now_m
-                _speak_async("标签没看清，转过来我看看。")
+                _speak_async("没看清，转一下瓶身。")
             return {"ok": True, "action": emit, "verdict": verdict, "fsm": fsm_out}
 
         if emit == "open_med_armed":
@@ -769,7 +862,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
 
         if emit == "corrected_bottle":
             # 拿错药后换回正确药瓶：语音提示“请喝水送服”+ 轻点头表扬，送服窗口已在 FSM 内激活，随后喝水直接合龙吃药打卡
-            prompt_txt = "换对啦！请喝水送服。"
+            prompt_txt = "换对啦，喝水送服。"
             _speak_async(prompt_txt)
             if _can_trigger_gimbal():
                 try:
@@ -791,7 +884,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 "image_b64": img_b64,
                 "trigger_gimbal": _can_trigger_gimbal(),
             })
-            _speak_async(res.get("message") or "刚刚吃过啦，不用再吃哦！")
+            _speak_async(res.get("message") or "刚吃过啦，别重复吃。")
             return {"ok": True, "action": "duplicate_blocked", "verdict": verdict, "backend": res}
 
         if emit == "wrong_bottle":
@@ -807,7 +900,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 "image_b64": img_b64,
                 "trigger_gimbal": _can_trigger_gimbal(),
             })
-            _speak_async(res.get("message") or "拿错啦，换蓝绿那瓶！")
+            _speak_async(res.get("message") or "拿错啦，换蓝绿瓶！")
             return {"ok": True, "action": "wrong_bottle", "verdict": verdict, "backend": res}
 
         if emit == "complete_med":
@@ -830,7 +923,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                     "image_b64": img_b64,
                     "trigger_gimbal": False,
                 })
-                _speak_async("刚刚吃过啦，这杯水帮你记上咯！")
+                _speak_async("刚吃过药，喝水记上啦。")
                 return {"ok": True, "action": "water_saved_during_dup", "verdict": verdict, "backend": res}
             _speak_async(res.get("message") or "吃药打卡成功！")
             return {"ok": True, "action": "med_completed", "verdict": verdict, "backend": res}
@@ -869,7 +962,8 @@ def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
     - tag_id == 0: 唯一正确药瓶（静默开启 30s 吃药送服窗口；若防重吃期则 0.05s 秒摇头提醒）
     - tag_id >= 1: 错药瓶（0.05s 瞬发预热语音 + 摇头拦阻，彻底不走云端 VLM！）
     """
-    global LAST_SHAKE_TS, LAST_EMOTION_TS
+    global LAST_SHAKE_TS, LAST_EMOTION_TS, VLM_CONSEC_IGNORE
+    VLM_CONSEC_IGNORE = 0
     now_m = time.monotonic()
     plan_name, _, plan_dup_blocked, _ = _fetch_active_plan_and_dup()
     img_b64 = base64.b64encode(frame_bytes).decode("ascii") if frame_bytes else ""
@@ -890,7 +984,7 @@ def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
             return {"ok": True, "action": "wrong_cooldown"}
         LAST_SHAKE_TS = now_m
         # 先 0.05 秒瞬发预热语音，再同步触发鲁班猫2 摇头 + 写证据照
-        _speak_async("拿错啦，换蓝绿那瓶！")
+        _speak_async("拿错啦，换蓝绿瓶！")
         print(f"[APRILTAG-FAST] TAG_ID={tag_id} -> WRONG_BOTTLE 秒拦！", flush=True)
         BLACKBOX.record_signal("vlm", {
             "engine": "apriltag_36h11",
@@ -927,7 +1021,7 @@ def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
         if (now_m - LAST_SHAKE_TS) < 10.0:
             return {"ok": True, "action": "dup_cooldown"}
         LAST_SHAKE_TS = now_m
-        _speak_async("刚刚吃过啦，不用再吃哦！")
+        _speak_async("刚吃过啦，别重复吃。")
         res = _lubancat_json("/api/dose/verify", {
             "plan_name": plan_name,
             "observed_bottle": f"{plan_name} (AprilTag #0)",
@@ -943,8 +1037,16 @@ def handle_apriltag_event(tag_id: int, frame_bytes: bytes = b"") -> dict:
     ACTION_FSM.med_session_until = now_m + 30.0
     ACTION_FSM.med_plan_name = plan_name
     ACTION_FSM.med_observed_bottle = f"{plan_name} (AprilTag #0)"
+    _sync_visual_gate_async(
+        stage="open_med",
+        emit="open_med_armed",
+        status="waiting_water",
+        plan_name=plan_name,
+        observed_item=f"{plan_name} (AprilTag #0)",
+        reason="端侧36ms硬件码确认正确药瓶，等待喝水送服",
+    )
     if ACTION_FSM.consume_wrong_correction(now_m):
-        _speak_async("换对啦！请喝水送服。")
+        _speak_async("换对啦，喝水送服。")
         if _can_gimbal():
             try:
                 _lubancat_json("/api/gimbal/emotion", {"gesture": "nod"})
@@ -971,7 +1073,53 @@ def speak_server():
 
         def do_GET(self):
             engine = VOXCPM_MODEL if os.environ.get("MAP_API_KEY", "").strip() else "WindowsTTS"
-            if self.path == "/api/blackbox/status":
+            path_only = self.path.split("?", 1)[0]
+            if path_only == "/video":
+                # 流式反代松果 CAM MJPEG 视频流（前端固定连 127.0.0.1:18081/video，彻底告别换热点改 IP）
+                stream_url = f"http://{PINEACAM_HOST}:8091/video"
+                try:
+                    with NO_PROXY_OPENER.open(stream_url, timeout=8) as upstream:
+                        ctype = upstream.headers.get("Content-Type") or "multipart/x-mixed-replace; boundary=frame"
+                        self.send_response(200)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                        self._cors()
+                        self.end_headers()
+                        while True:
+                            chunk = upstream.read(8192)
+                            if not chunk:
+                                break
+                            try:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                                break
+                except Exception:
+                    try:
+                        self.send_error(502, "Pineacam stream unavailable")
+                    except Exception:
+                        pass
+                return
+            if path_only == "/api/tune":
+                try:
+                    with NO_PROXY_OPENER.open(f"http://{PINEACAM_HOST}:8091/api/tune", timeout=4) as up:
+                        body = up.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self._cors()
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except Exception as exc:
+                    body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                    self.send_response(502)
+                    self.send_header("Content-Type", "application/json")
+                    self._cors()
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                return
+            if path_only == "/api/blackbox/status":
                 body = json.dumps(BLACKBOX.get_status(), ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -980,11 +1128,12 @@ def speak_server():
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if self.path in ("/health", "/api/volume"):
+            if path_only in ("/health", "/api/volume"):
                 vol = fetch_pineacam_volume()
                 body = json.dumps({
                     "ok": True,
                     "volume": vol,
+                    "pineacam_host": PINEACAM_HOST,
                     "tts_engine": engine,
                     "voice_style": CURRENT_VOICE_STYLE,
                     "clone_name": CLONE_REF_NAME,
@@ -1000,7 +1149,30 @@ def speak_server():
 
         def do_POST(self):
             global CURRENT_VOLUME, CURRENT_VOICE_STYLE, CLONE_REF_AUDIO_B64, CLONE_REF_NAME
-            if self.path == "/api/blackbox/dump":
+            path_only = self.path.split("?", 1)[0]
+            if path_only == "/api/tune":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 8192)) if length > 0 else b"{}"
+                try:
+                    req = urllib.request.Request(
+                        url=f"http://{PINEACAM_HOST}:8091/api/tune",
+                        data=raw,
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with NO_PROXY_OPENER.open(req, timeout=4) as up:
+                        body = up.read()
+                    self.send_response(200)
+                except Exception as exc:
+                    body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                    self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path_only == "/api/blackbox/dump":
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(min(length, 4096)) if length > 0 else b"{}"
                 reason = ""
@@ -1236,8 +1408,86 @@ def prewarm_core_voices():
     print(f"[VOICE-CACHE] 高频核心提示语已就绪（{len(PREWARM_VOICE_TEXTS)} 条秒播缓存）", flush=True)
 
 
+def _probe_tcp(ip: str, port: int, src_ip: str = "", timeout: float = 0.45) -> bool:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        if src_ip:
+            s.bind((src_ip, 0))
+        return s.connect_ex((ip, port)) == 0
+    except Exception:
+        return False
+    finally:
+        s.close()
+
+
+def _detect_wlan_ip() -> str:
+    """自动获取本机当前 WLAN 接口 IPv4（用于换热点后自动发现松果 CAM，绕过 FlClash TUN）。"""
+    try:
+        cp = subprocess.run(
+            [
+                "powershell", "-NoProfile", "-Command",
+                "(Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias WLAN -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress",
+            ],
+            capture_output=True, text=True, timeout=4,
+        )
+        ip = (cp.stdout or "").strip()
+        if ip and ip.count(".") == 3:
+            return ip
+    except Exception:
+        pass
+    return ""
+
+
+def auto_discover_pineacam():
+    """自动检测/发现当前局域网内的松果 CAM（:8091），换热点后无需手动改 IP。"""
+    global PINEACAM_HOST
+    wlan_ip = _detect_wlan_ip()
+    if PINEACAM_HOST and _probe_tcp(PINEACAM_HOST, 8091, src_ip=wlan_ip, timeout=0.7):
+        print(f"[DISCOVER] 松果 CAM 已连通: {PINEACAM_HOST}:8091 (本机 WLAN: {wlan_ip or 'auto'})", flush=True)
+        return PINEACAM_HOST
+    if not wlan_ip:
+        return PINEACAM_HOST
+    prefix = ".".join(wlan_ip.split(".")[:3])
+    # 优先探测 .200（松果 CAM 在手机热点下最常见尾号）
+    cand200 = f"{prefix}.200"
+    if _probe_tcp(cand200, 8091, src_ip=wlan_ip, timeout=0.8):
+        PINEACAM_HOST = cand200
+        BLACKBOX.video_url = f"http://{PINEACAM_HOST}:8091/video"
+        print(f"[DISCOVER] 自动发现松果 CAM 新 IP: {PINEACAM_HOST}:8091", flush=True)
+        return PINEACAM_HOST
+    # 全网段并发快扫 :8091
+    import concurrent.futures
+    found = []
+
+    def _chk(i: int):
+        ip = f"{prefix}.{i}"
+        if ip != wlan_ip and _probe_tcp(ip, 8091, src_ip=wlan_ip, timeout=0.45):
+            found.append(ip)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
+        ex.map(_chk, range(1, 255))
+    if found:
+        PINEACAM_HOST = found[0]
+        BLACKBOX.video_url = f"http://{PINEACAM_HOST}:8091/video"
+        print(f"[DISCOVER] 自动扫描发现松果 CAM 新 IP: {PINEACAM_HOST}:8091", flush=True)
+    return PINEACAM_HOST
+
+
+def sync_rk3568_time_once():
+    """启动时自动将本机精准时间同步给无外网/无 RTC 电池的鲁班猫2，确保打卡日期准确。"""
+    try:
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        res = _lubancat_json("/api/system/sync_time", {"time_str": now_str, "epoch": time.time()})
+        print(f"[TIME-SYNC] 鲁班猫2 校时: {res.get('before')} -> {res.get('after')} (synced={res.get('synced')})", flush=True)
+    except Exception as exc:
+        print(f"[TIME-SYNC] 鲁班猫2 校时跳过: {exc}", flush=True)
+
+
 def main():
     bind_host = sys.argv[1] if len(sys.argv) > 1 else "0.0.0.0"
+    auto_discover_pineacam()
+    sync_rk3568_time_once()
     BLACKBOX.start()
     print("[BRIDGE] BLACKBOX 近 120s 环形视频+信号记录仪已启动 (/api/blackbox/status, /api/blackbox/dump)", flush=True)
     t_rem = threading.Thread(target=reminder_voice_watcher, daemon=True)

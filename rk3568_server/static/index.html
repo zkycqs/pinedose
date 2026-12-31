@@ -262,7 +262,7 @@
           <span id="voiceVolumeVal" style="font-size:12px; min-width:30px; text-align:right;">10%</span>
           <button class="btn-sm" style="padding:2px 6px; font-size:11px;" onclick="testSpeakerVolume()">试听</button>
         </div>
-        <button type="button" class="btn-cyan btn-sm" onclick="document.querySelectorAll('img').forEach(i=>{if((i.src||'').includes(':8091')){i.src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';}}); window.location.href='/themes';">🎨 切换极简/长辈/路演风格</button>
+        <button type="button" class="btn-cyan btn-sm" onclick="document.querySelectorAll('img').forEach(i=>{if((i.src||'').includes('/video')){i.src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';}}); window.location.href='/themes';">🎨 切换极简/长辈/路演风格</button>
         <button type="button" class="btn-sm" style="background:#1e293b; border:1px solid #f59e0b; color:#fde68a;" onclick="dumpBlackbox()">📼 导出近2分钟黑匣子</button>
         <button class="btn-purple btn-sm" onclick="voiceCheckHistory()">语音查今日记录</button>
         <button class="btn-red btn-sm" onclick="resetLogs()">清空今日记录</button>
@@ -314,14 +314,14 @@
       <div class="card-head">
         <div class="card-title">
           松果 CAM 实时视觉追踪画面（AX630C NPU YOLO11-Pose）
-          <span id="camBadge" class="tag tag-green">实时流 10.232.11.200:8091</span>
+          <span id="camBadge" class="tag tag-green">自动发现实时流</span>
         </div>
         <button class="btn-cyan btn-sm" onclick="reloadCamStream()">刷新画面</button>
       </div>
       <div style="display:flex; justify-content:center; align-items:center; background:#070c18; border:1px solid var(--border); border-radius:12px; overflow:hidden; min-height:220px;">
-        <img id="liveCamImg" src="http://10.232.11.200:8091/video" alt="松果 CAM 实时画面" style="width:100%; max-width:640px; height:auto; display:block;" onerror="onCamError()" onload="onCamLoad()" />
+        <img id="liveCamImg" src="http://127.0.0.1:18081/video" alt="松果 CAM 实时画面" style="width:100%; max-width:640px; height:auto; display:block;" onerror="onCamError()" onload="onCamLoad()" />
         <div id="camFallback" style="display:none; padding:28px 16px; text-align:center; color:var(--muted); font-size:13px; line-height:1.8;">
-          当前未检测到松果 CAM 视频流（<code>http://10.232.11.200:8091/video</code>）。<br />
+          当前未检测到松果 CAM 视频流（<code>http://127.0.0.1:18081/video</code>，每 3 秒自动重连）。<br />
           若正在运行 <strong>MiniCPM-O Harness</strong> 实时语音对话，摄像头会独占在松果 CAM 屏幕上；切换到 <strong>PineDose 追踪</strong> 即可在此同步观看。
         </div>
       </div>
@@ -1013,15 +1013,26 @@
       }
     }
 
+    let camRetryTimer = null;
+
     function onCamError() {
-      document.getElementById("liveCamImg").style.display = "none";
+      const img = document.getElementById("liveCamImg");
+      if ((img.getAttribute("src") || "").startsWith("data:")) return;
+      img.style.display = "none";
       document.getElementById("camFallback").style.display = "block";
       const b = document.getElementById("camBadge");
-      b.textContent = "视频流未运行";
+      b.textContent = "视频流重连中...";
       b.className = "tag tag-blue";
+      clearTimeout(camRetryTimer);
+      camRetryTimer = setTimeout(() => {
+        if (!document.hidden) {
+          img.src = `http://127.0.0.1:18081/video?t=${Date.now()}`;
+        }
+      }, 3000);
     }
 
     function onCamLoad() {
+      clearTimeout(camRetryTimer);
       document.getElementById("liveCamImg").style.display = "block";
       document.getElementById("camFallback").style.display = "none";
       const b = document.getElementById("camBadge");
@@ -1030,10 +1041,11 @@
     }
 
     function reloadCamStream() {
+      clearTimeout(camRetryTimer);
       const img = document.getElementById("liveCamImg");
       img.style.display = "block";
       document.getElementById("camFallback").style.display = "none";
-      img.src = `http://10.232.11.200:8091/video?t=${Date.now()}`;
+      img.src = `http://127.0.0.1:18081/video?t=${Date.now()}`;
       async function dumpBlackbox() {
       showToast("正在冻结导出最近 2 分钟视频帧与全量数据信号...");
       try {
@@ -1077,7 +1089,7 @@
           invert_tilt: document.getElementById("tInvTilt").checked,
         };
         try {
-          await fetch("http://10.232.11.200:8091/api/tune", {
+          await fetch("http://127.0.0.1:18081/api/tune", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
@@ -1103,7 +1115,7 @@
 
     async function loadTune() {
       try {
-        const res = await fetch("http://10.232.11.200:8091/api/tune");
+        const res = await fetch("http://127.0.0.1:18081/api/tune");
         const data = await res.json();
         if (data.ok && data.tune) {
           const t = data.tune;
