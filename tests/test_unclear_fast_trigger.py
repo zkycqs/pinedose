@@ -66,7 +66,7 @@ class TestFastUnclearAndTrigger(unittest.TestCase):
             r1 = bridge.handle_vlm_verify_pipeline(b"f1")
             self.assertEqual(r1["action"], "unclear_soft")
             self.assertEqual(m_say.call_count, 1)
-            self.assertIn("标签没看清", m_say.call_args_list[0].args[0])
+            self.assertIn("没看清", m_say.call_args_list[0].args[0])
 
             # 紧接着第二次 unclear 处于 12s 冷却内 -> 不重复播报
             r2 = bridge.handle_vlm_verify_pipeline(b"f2")

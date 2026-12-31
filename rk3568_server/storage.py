@@ -38,6 +38,11 @@ class TelemetryStorage:
 
     def _init_db(self):
         with self._lock, self._connect() as conn:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            except Exception:
+                pass
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS stats (
@@ -99,6 +104,20 @@ class TelemetryStorage:
         out_path = os.path.join(self.snapshot_dir, filename)
         with open(out_path, "wb") as f:
             f.write(img_bytes)
+        # 自动滚删最旧抓拍图（最多保留 200 张），防止 7x24 长期运行撑爆板载存储
+        try:
+            snaps = sorted(
+                (os.path.join(self.snapshot_dir, fn) for fn in os.listdir(self.snapshot_dir) if fn.endswith(".jpg")),
+                key=os.path.getmtime,
+            )
+            if len(snaps) > 200:
+                for old_p in snaps[:-200]:
+                    try:
+                        os.remove(old_p)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
         return filename
 
     def _flush_pending_locked(self, conn: Optional[sqlite3.Connection] = None):

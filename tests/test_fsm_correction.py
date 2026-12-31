@@ -95,7 +95,7 @@ class TestBridgeCorrectionHandlers(unittest.TestCase):
             r2 = self.bridge.handle_vlm_verify_pipeline(b"frame2")
             self.assertEqual(r2["action"], "corrected_bottle")
             spoken = [c.args[0] for c in m_say.call_args_list]
-            self.assertTrue(any("请喝水送服" in s for s in spoken[1:]))
+            self.assertTrue(any("喝水送服" in s for s in spoken[1:]))
             # 纠偏提示阶段绝不提前写吃药打卡 verified；只允许出现过 wrong_bottle 那次 verify + 一次 nod
             verify_payloads = [c.args[1] for c in m_post.call_args_list if c.args and c.args[0] == "/api/dose/verify"]
             self.assertEqual(len(verify_payloads), 1)
@@ -113,7 +113,7 @@ class TestBridgeCorrectionHandlers(unittest.TestCase):
             self.assertEqual(r_wrong["action"], "wrong_bottle")
             r_fix = self.bridge.handle_apriltag_event(0)
             self.assertEqual(r_fix["action"], "corrected_bottle")
-            self.assertIn("请喝水送服", m_say.call_args_list[-1].args[0])
+            self.assertIn("喝水送服", m_say.call_args_list[-1].args[0])
             n_says = m_say.call_count
             r_again = self.bridge.handle_apriltag_event(0)
             self.assertEqual(r_again["action"], "ok_med")

@@ -773,6 +773,10 @@ class PineSentryApp:
             self._reminder_thread.join(timeout=0.5)
         if self.udp_receiver is not None:
             self.udp_receiver.stop()
+        try:
+            self.storage.flush()
+        except Exception:
+            pass
         self.gimbal.shutdown()
 
 
@@ -1321,6 +1325,7 @@ def make_handler(app: PineSentryApp):
 def create_server(host: str, port: int, app: Optional[PineSentryApp] = None):
     application = app or PineSentryApp()
     httpd = ThreadingHTTPServer((host, port), make_handler(application))
+    httpd.daemon_threads = True
     return httpd, application
 
 

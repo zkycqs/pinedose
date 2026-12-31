@@ -628,11 +628,14 @@ class GimbalController:
 
     def stop_patrol(self):
         was_patrolling = False
+        with self._lock:
+            self._patrol_gen += 1
         if self._patrol_thread and self._patrol_thread.is_alive():
             was_patrolling = True
             self._patrol_stop.set()
             self._patrol_thread.join(timeout=0.5)
         with self._lock:
+            self._patrol_gen += 1
             self.patrolling = False
             self.current_action = "idle"
             if was_patrolling:

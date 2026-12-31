@@ -1450,9 +1450,9 @@
           </div>
           <div class="min-video-frame">
             <span class="min-video-badge" id="minCamBadge">松果 CAM 实时画面</span>
-            <img id="minVideoImg" class="cam-stream" data-video-src="http://10.61.150.200:8091/video" alt="松果 CAM 实时画面" onload="onCamLoad(this)" onerror="onCamError(this)" />
+            <img id="minVideoImg" class="cam-stream" data-video-src="http://127.0.0.1:18081/video" alt="松果 CAM 实时画面" onload="onCamLoad(this)" onerror="onCamError(this)" />
             <div class="min-video-fallback">
-              当前未连接松果 CAM 实时流（<code>10.61.150.200:8091</code>）<br />
+              当前未连接松果 CAM 实时流（<code>127.0.0.1:18081/video</code>）<br />
               端云数据与云台控制仍可实时同步响应
             </div>
           </div>
@@ -1562,7 +1562,7 @@
         <div class="eld-card">
           <h2>📺 小管家现在看到的画面</h2>
           <div class="eld-cam-box">
-            <img id="eldVideoImg" class="cam-stream" data-video-src="http://10.61.150.200:8091/video" alt="小管家看到的实时画面" onload="onCamLoad(this)" onerror="onCamError(this)" />
+            <img id="eldVideoImg" class="cam-stream" data-video-src="http://127.0.0.1:18081/video" alt="小管家看到的实时画面" onload="onCamLoad(this)" onerror="onCamError(this)" />
             <div class="eld-cam-fallback">暂时没有看到画面，小管家仍在用声音陪着您。</div>
           </div>
         </div>
@@ -1651,15 +1651,15 @@
             <div class="rich-card-head">
               <div class="rich-card-title">
                 松果 CAM 高清实时视频流
-                <span id="richCamTag" class="rich-pill cyan">10.61.150.200:8091</span>
+                <span id="richCamTag" class="rich-pill cyan">自动发现反代 :18081</span>
               </div>
               <button class="r-btn cyan" type="button" onclick="reloadCurrentCam()">重连视频流</button>
             </div>
             <div class="rich-video-box">
               <span class="rich-video-hud">AX630C NPU · MJPEG LIVE</span>
-              <img id="richVideoImg" class="cam-stream" data-video-src="http://10.61.150.200:8091/video" alt="松果 CAM 实时视频流" onload="onCamLoad(this)" onerror="onCamError(this)" />
+              <img id="richVideoImg" class="cam-stream" data-video-src="http://127.0.0.1:18081/video" alt="松果 CAM 实时视频流" onload="onCamLoad(this)" onerror="onCamError(this)" />
               <div class="rich-video-fallback">
-                未检测到松果 CAM 视频流（<code>http://10.61.150.200:8091/video</code>）<br />
+                未检测到松果 CAM 视频流（<code>http://127.0.0.1:18081/video</code>）<br />
                 请确认推理流服务已启动，点击右上角「重连视频流」刷新
               </div>
             </div>

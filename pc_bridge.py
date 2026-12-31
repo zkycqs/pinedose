@@ -525,6 +525,35 @@ def _play_wav_on_pc(wav_bytes: bytes) -> bool:
         return False
 
 
+def _build_3panel_evidence_b64(current_frame: bytes, labels=("1. -6s", "2. -3s", "3. DONE")) -> str:
+    """从黑匣子环形缓冲抽取 T-6s、T-3s 前情帧与当前关键帧，横拼为 3 格时间轴证据链 JPEG（Base64）。"""
+    if not current_frame:
+        return ""
+    try:
+        prev_frames = BLACKBOX.get_frames_before(time.time(), offsets_sec=(6.0, 3.0))
+        frames = [f for f in prev_frames if f] + [current_frame]
+        if len(frames) < 2:
+            return base64.b64encode(current_frame).decode("ascii")
+        from PIL import Image as _PILImage, ImageDraw as _ImageDraw
+        cell_w, cell_h, gap = 320, 240, 4
+        n = len(frames)
+        canvas = _PILImage.new("RGB", (cell_w * n + gap * (n - 1), cell_h), (15, 23, 42))
+        draw = _ImageDraw.Draw(canvas)
+        for idx, jb in enumerate(frames):
+            with _PILImage.open(io.BytesIO(jb)) as im:
+                im = im.convert("RGB").resize((cell_w, cell_h), _PILImage.BILINEAR)
+            x0 = idx * (cell_w + gap)
+            canvas.paste(im, (x0, 0))
+            tag = labels[idx] if idx < len(labels) else f"STEP {idx + 1}"
+            draw.rectangle([x0 + 6, 6, x0 + 96, 26], fill=(15, 23, 42))
+            draw.text((x0 + 12, 10), tag, fill=(56, 189, 248))
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=78, optimize=False)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return base64.b64encode(current_frame).decode("ascii")
+
+
 def _send_feishu_card_sync(title: str, detail: str, level: str = "green", item: str = "", plan_name: str = "") -> dict:
     """通过有外网的 PC 中继桥发送飞书交互式彩色卡片（支持可选加签 Secret）。"""
     url = FEISHU_WEBHOOK_URL.strip()
@@ -1007,13 +1036,14 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
         if emit == "complete_med":
             med_plan = fsm_out.get("plan_name") or plan_name
             med_bottle = fsm_out.get("bottle") or observed or med_plan
+            chain_b64 = _build_3panel_evidence_b64(key_frame, labels=("1. -6s MED", "2. -3s DRINK", "3. VERIFIED"))
             res = _lubancat_json("/api/dose/verify", {
                 "plan_name": med_plan,
                 "observed_bottle": med_bottle,
                 "bottle_mismatch": False,
                 "swallowed": True,
-                "vlm_verdict": f"两阶段FSM眼见为实吃药（开盖→喝水送服）：{reason or '已亲眼确认完整服药'}",
-                "image_b64": img_b64,
+                "vlm_verdict": f"两阶段FSM眼见为实吃药（3格证据链：开盖→喝水送服）：{reason or '已亲眼确认完整服药'}",
+                "image_b64": chain_b64,
                 "trigger_gimbal": _can_trigger_gimbal(),
             })
             if res.get("status") == "duplicate_blocked":
@@ -1056,11 +1086,12 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                 ev_reason = PENDING_WATER_EVIDENCE.get("reason") or reason or "端杯喝水"
                 ev_img = PENDING_WATER_EVIDENCE.get("img_b64") or img_b64
                 PENDING_WATER_EVIDENCE["img_b64"] = ""
+            chain_w_b64 = _build_3panel_evidence_b64(key_frame, labels=("1. -6s CUP", "2. -3s DRINK", "3. PUT DOWN")) or ev_img
             res = _lubancat_json("/api/dose/water", {
                 "cups": 1,
                 "observed_bottle": ev_obs,
-                "vlm_verdict": f"两阶段FSM眼见为实确认（喝完并放下杯子）：{ev_reason}",
-                "image_b64": ev_img,
+                "vlm_verdict": f"两阶段FSM眼见为实确认（3格证据链：喝完并放下杯子）：{ev_reason}",
+                "image_b64": chain_w_b64,
                 "trigger_gimbal": _can_trigger_gimbal(),
             })
             _speak_async("喝水打卡成功！")
@@ -1335,9 +1366,19 @@ def speak_server():
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(min(length, 8192)) if length > 0 else b"{}"
                 global FEISHU_WEBHOOK_URL, FEISHU_WEBHOOK_SECRET
+                is_local = self.client_address[0] in ("127.0.0.1", "::1")
                 try:
                     data = json.loads(raw.decode("utf-8"))
                     if data.get("webhook_url"):
+                        if not is_local:
+                            body = json.dumps({"ok": False, "error": "仅允许本机 127.0.0.1 修改飞书 Webhook 配置"}, ensure_ascii=False).encode("utf-8")
+                            self.send_response(403)
+                            self.send_header("Content-Type", "application/json")
+                            self._cors()
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
                         FEISHU_WEBHOOK_URL = str(data["webhook_url"]).strip()
                         FEISHU_WEBHOOK_SECRET = str(data.get("secret", "") or "").strip()
                         with open(FEISHU_CFG_PATH, "w", encoding="utf-8") as ff:
