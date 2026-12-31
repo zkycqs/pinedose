@@ -1838,6 +1838,7 @@
     function releaseAllVideos() {
       document.querySelectorAll("img.cam-stream").forEach((img) => {
         img.removeAttribute("data-stream-active");
+        img.onerror = null;
         img.src = BLANK_IMG;
       });
     }
@@ -1916,7 +1917,8 @@
         pollTimer = null;
       }
       releaseAllVideos();
-      window.location.href = "/";
+      fetch("http://127.0.0.1:18081/api/video/abort", { method: "POST" }).catch(() => {});
+      window.open("/", "_blank");
     }
 
     /* =====================================================================

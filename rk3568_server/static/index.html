@@ -262,7 +262,7 @@
           <span id="voiceVolumeVal" style="font-size:12px; min-width:30px; text-align:right;">10%</span>
           <button class="btn-sm" style="padding:2px 6px; font-size:11px;" onclick="testSpeakerVolume()">试听</button>
         </div>
-        <a href="/themes" class="btn-cyan btn-sm" style="text-decoration:none; display:inline-flex; align-items:center;" onclick="return goThemes();">🎨 切换极简/长辈/路演风格</a>
+        <a href="/themes" target="_blank" rel="noopener" class="btn-cyan btn-sm" style="text-decoration:none; display:inline-flex; align-items:center;">🎨 切换极简/长辈/路演风格</a>
         <button type="button" class="btn-sm" style="background:#1e293b; border:1px solid #f59e0b; color:#fde68a;" onclick="dumpBlackbox()">📼 导出近2分钟黑匣子</button>
         <button class="btn-purple btn-sm" onclick="voiceCheckHistory()">语音查今日记录</button>
         <button class="btn-red btn-sm" onclick="resetLogs()">清空今日记录</button>
@@ -319,7 +319,7 @@
         <button class="btn-cyan btn-sm" onclick="reloadCamStream()">刷新画面</button>
       </div>
       <div style="display:flex; justify-content:center; align-items:center; background:#070c18; border:1px solid var(--border); border-radius:12px; overflow:hidden; min-height:220px;">
-        <img id="liveCamImg" src="http://127.0.0.1:18081/video" alt="松果 CAM 实时画面" style="width:100%; max-width:640px; height:auto; display:block;" onerror="onCamError()" onload="onCamLoad()" />
+        <img id="liveCamImg" data-stream-url="http://127.0.0.1:18081/video" alt="松果 CAM 实时画面" style="width:100%; max-width:640px; height:auto; display:block;" onerror="onCamError()" onload="onCamLoad()" />
         <div id="camFallback" style="display:none; padding:28px 16px; text-align:center; color:var(--muted); font-size:13px; line-height:1.8;">
           当前未检测到松果 CAM 视频流（<code>http://127.0.0.1:18081/video</code>，每 3 秒自动重连）。<br />
           若正在运行 <strong>MiniCPM-O Harness</strong> 实时语音对话，摄像头会独占在松果 CAM 屏幕上；切换到 <strong>PineDose 追踪</strong> 即可在此同步观看。
@@ -1015,19 +1015,32 @@
 
     let camRetryTimer = null;
 
-    function goThemes() {
+    function goThemes(ev) {
+      if (ev) ev.preventDefault();
       clearTimeout(camRetryTimer);
       try {
         document.querySelectorAll("img").forEach((i) => {
           if ((i.src || "").includes("/video")) {
             i.onerror = null;
-            i.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+            i.removeAttribute("src");
+            i.remove();
           }
         });
       } catch (_) {}
-      // 放行 <a> 原生跳转，不使用 preventDefault / window.stop() 避免 Chromium 吞掉导航
-      return true;
+      fetch("http://127.0.0.1:18081/api/video/abort", { method: "POST" })
+        .catch(() => {})
+        .finally(() => { window.location.href = "/themes"; });
+      return false;
     }
+
+    window.addEventListener("load", () => {
+      setTimeout(() => {
+        const img = document.getElementById("liveCamImg");
+        if (img && img.dataset.streamUrl && !img.getAttribute("src")) {
+          img.src = img.dataset.streamUrl;
+        }
+      }, 150);
+    });
 
     function onCamError() {
       const img = document.getElementById("liveCamImg");

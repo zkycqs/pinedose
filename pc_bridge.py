@@ -37,6 +37,7 @@ LISTEN_SPEAK_PORT = 18081
 TARGET_HTTP_PORT = 8080
 UDP_PORT = 8081
 CURRENT_VOLUME = 65  # 0~100 黑松果喇叭播报音量百分比
+VIDEO_ABORT_GEN = 0  # 每次前端切页时递增，主动掐断正在推流的 /video 长连接防 Chromium 导航卡死
 # 全局唯一音色（豆包风清亮女声）：所有播报、自动提醒、缓存预热一律使用，严禁被请求或克隆覆盖
 FIXED_VOICE_STYLE = "A bright, clear, warm young Chinese female voice in her early 20s, natural conversational and friendly tone, slightly cheerful, smooth and moderate pace"
 CURRENT_VOICE_STYLE = FIXED_VOICE_STYLE
@@ -1072,22 +1073,35 @@ def speak_server():
             self.end_headers()
 
         def do_GET(self):
+            global VIDEO_ABORT_GEN
             engine = VOXCPM_MODEL if os.environ.get("MAP_API_KEY", "").strip() else "WindowsTTS"
             path_only = self.path.split("?", 1)[0]
+            if path_only == "/api/video/abort":
+                VIDEO_ABORT_GEN += 1
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path_only == "/video":
-                # 流式反代松果 CAM MJPEG 视频流（前端固定连 127.0.0.1:18081/video，彻底告别换热点改 IP）
+                # 流式反代松果 CAM MJPEG 视频流（支持 /api/video/abort 主动掐断，防 Chromium 切页卡死）
                 stream_url = f"http://{PINEACAM_HOST}:8091/video"
+                my_gen = VIDEO_ABORT_GEN
                 try:
                     with NO_PROXY_OPENER.open(stream_url, timeout=8) as upstream:
                         ctype = upstream.headers.get("Content-Type") or "multipart/x-mixed-replace; boundary=frame"
                         self.send_response(200)
                         self.send_header("Content-Type", ctype)
                         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                        self.send_header("Connection", "close")
                         self._cors()
                         self.end_headers()
-                        while True:
-                            chunk = upstream.read(8192)
-                            if not chunk:
+                        while my_gen == VIDEO_ABORT_GEN:
+                            chunk = upstream.read(2048)
+                            if not chunk or my_gen != VIDEO_ABORT_GEN:
                                 break
                             try:
                                 self.wfile.write(chunk)
@@ -1148,8 +1162,18 @@ def speak_server():
             self.send_error(404)
 
         def do_POST(self):
-            global CURRENT_VOLUME, CURRENT_VOICE_STYLE, CLONE_REF_AUDIO_B64, CLONE_REF_NAME
+            global CURRENT_VOLUME, CURRENT_VOICE_STYLE, CLONE_REF_AUDIO_B64, CLONE_REF_NAME, VIDEO_ABORT_GEN
             path_only = self.path.split("?", 1)[0]
+            if path_only == "/api/video/abort":
+                VIDEO_ABORT_GEN += 1
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path_only == "/api/tune":
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(min(length, 8192)) if length > 0 else b"{}"
@@ -1343,6 +1367,7 @@ def speak_server():
             self.send_error(404)
 
     srv = ThreadingHTTPServer(("0.0.0.0", LISTEN_SPEAK_PORT), SpeakHandler)
+    srv.daemon_threads = True
     print(f"[BRIDGE] SPEAK & VLM http://0.0.0.0:{LISTEN_SPEAK_PORT} (/api/speak, /api/vlm_verify) -> Pineacam :{PINEACAM_SPEAKER_PORT}", flush=True)
     srv.serve_forever()
 
