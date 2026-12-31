@@ -606,14 +606,22 @@ def main():
         last_touch_toggle_ts = 0.0
         touch_down_ts = None
         touch_down_in_exit = False
+        exit_hold_sec = 0.0
 
-        def _draw_exit_badge(canvas_img, show_progress=False):
-            """在机身小屏右上角绘制英文退出按钮提示（板端内置点阵字体仅支持 ASCII）。"""
+        def _draw_exit_badge(canvas_img, hold_sec=0.0):
+            """在机身小屏右上角绘制退出按钮（长按满 1.5s 仅 stop 退回桌面，不 disable 自启，防误触）。"""
             try:
-                label = "EXIT..." if (show_progress or exit_mode_state["pending"]) else "X EXIT"
+                active = (hold_sec > 0.05) or exit_mode_state["pending"]
+                if exit_mode_state["pending"]:
+                    label = "EXITING"
+                elif hold_sec > 0.05:
+                    left = max(0.0, 1.5 - hold_sec)
+                    label = f"HOLD {left:.1f}s"
+                else:
+                    label = "X EXIT"
                 canvas_img.draw_rect(w - 118, 6, 110, 28, color=image.COLOR_BLACK, thickness=-1)
-                canvas_img.draw_rect(w - 118, 6, 110, 28, color=image.COLOR_RED, thickness=1)
-                canvas_img.draw_string(w - 108, 12, label, color=image.COLOR_RED if not (show_progress or exit_mode_state["pending"]) else image.COLOR_YELLOW, scale=1.15, thickness=1)
+                canvas_img.draw_rect(w - 118, 6, 110, 28, color=image.COLOR_YELLOW if active else image.COLOR_RED, thickness=2 if active else 1)
+                canvas_img.draw_string(w - 110, 12, label, color=image.COLOR_YELLOW if active else image.COLOR_RED, scale=1.1, thickness=1)
             except Exception:
                 pass
 
@@ -816,10 +824,10 @@ def main():
                         detected=obs.detected,
                         status_text=cur_text,
                     )
-                    _draw_exit_badge(face_img)
+                    _draw_exit_badge(face_img, hold_sec=exit_hold_sec)
                     disp.show(face_img)
                 else:
-                    _draw_exit_badge(img)
+                    _draw_exit_badge(img, hold_sec=exit_hold_sec)
                     img.draw_string(w - 154, h - 30, "TAP: EYES", color=image.COLOR_YELLOW, scale=1.1, thickness=2)
                     disp.show(img)
 
@@ -830,24 +838,42 @@ def main():
                 except Exception:
                     pass
 
-            # 触摸屏交互：右上角「X EXIT」点一下、或任意位置长按 1.5s → 退出自启寻人并回系统桌面；
-            # 其他区域短按照旧切换「大眼睛表情脸」↔「实时画面」。
+            # 触摸屏交互：
+            # 1) 按住右上角「X EXIT」满 1.5s → 仅 stop 退出回到系统桌面（不 disable，重启仍自动恢复，防误触）；
+            # 2) 其他区域短按 → 切换「大眼睛表情脸」↔「实时画面」。
             if ts is not None:
                 try:
                     tx, ty, pressed = ts.read()
                 except Exception:
                     tx, ty, pressed = 0, 0, False
+                in_exit_box = (tx >= w - 135) and (ty <= 56)
                 if pressed:
                     if touch_down_ts is None:
                         touch_down_ts = now
+                        touch_down_in_exit = in_exit_box
+                    if touch_down_in_exit and in_exit_box:
+                        exit_hold_sec = now - touch_down_ts
+                        if exit_hold_sec >= 1.5 and not exit_mode_state["pending"]:
+                            exit_mode_state["pending"] = True
+                            print("[EXIT] 用户长按右上角 X EXIT 满 1.5s，退出回到系统桌面（保留自启）", flush=True)
+                            try:
+                                import subprocess as _sp
+                                _sp.Popen(["systemctl", "stop", "pinedose-tracker.service"])
+                            except Exception:
+                                pass
+                            break
+                    else:
+                        exit_hold_sec = 0.0
                 else:
                     if touch_down_ts is not None:
                         held = now - touch_down_ts
-                        if held < 1.5 and (now - last_touch_toggle_ts >= 0.45):
+                        if (not touch_down_in_exit) and held < 1.5 and (now - last_touch_toggle_ts >= 0.45):
                             last_touch_toggle_ts = now
                             with face_lock:
                                 face_state["ui_mode"] = "camera" if face_state["ui_mode"] == "eyes" else "eyes"
                     touch_down_ts = None
+                    touch_down_in_exit = False
+                    exit_hold_sec = 0.0
     finally:
         status_stop.set()
         if mjpeg is not None:
