@@ -1916,8 +1916,7 @@
         pollTimer = null;
       }
       releaseAllVideos();
-      try { if (typeof window.stop === "function") window.stop(); } catch (_) {}
-      setTimeout(() => { window.location.assign("/"); }, 30);
+      window.location.href = "/";
     }
 
     /* =====================================================================
