@@ -974,6 +974,12 @@ def make_handler(app: PineSentryApp):
                 self._send_json(200, {"ok": True, "dose": app.dose.get_dashboard_data()})
                 return
 
+            if path == "/api/dose/weekly":
+                qs = parse_qs(parsed.query)
+                days = int(qs.get("days", ["7"])[0])
+                self._send_json(200, {"ok": True, "weekly": app.dose.get_weekly_report(days=days)})
+                return
+
             if path == "/api/o5-snippet":
                 snippet_path = os.path.join(config.BASE_DIR, "o5_tools_snippet.json")
                 if os.path.exists(snippet_path):
@@ -1214,6 +1220,12 @@ def make_handler(app: PineSentryApp):
                 if path == "/api/tools/check_history":
                     reply = app.dose.build_voice_history_reply()
                     self._send_json(200, {"ok": True, "message": reply, "dose": app.dose.get_dashboard_data()})
+                    return
+
+                if path == "/api/tools/weekly_report":
+                    days = int(data.get("days", 7) or 7)
+                    reply = app.dose.build_weekly_voice_reply(days=days)
+                    self._send_json(200, {"ok": True, "message": reply, "weekly": app.dose.get_weekly_report(days=days)})
                     return
                 if path == "/api/tools/set_gimbal":
                     pan = data.get("pan")

@@ -188,6 +188,90 @@ class TestV21Features(unittest.TestCase):
             httpd.server_close()
             app.shutdown()
 
+    def test_weekly_report_aggregation_and_voice_reply(self):
+        """验证本地 SQLite 近 7 天周级依从性聚合、平均延迟与语音总结。"""
+        import datetime
+        import sqlite3
+        from pinedose import PineDoseManager
+
+        mgr = PineDoseManager(db_path=self.db_path)
+        today = datetime.date.today()
+        yest = (today - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+        tday = today.strftime("%Y-%m-%d")
+
+        # 默认“日常降压药”计划时间为 08:30；注入昨天 08:45(+15分) + 1次错瓶，今天 08:35(+5分) + 8杯水
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "INSERT INTO intake_logs (date_str, created_at, plan_name, category, status, observed_bottle, vlm_verdict) "
+                "VALUES (?, ?, '日常降压药', 'medicine', 'verified', '蓝绿瓶', 'ok')",
+                (yest, f"{yest} 08:45:00"),
+            )
+            conn.execute(
+                "INSERT INTO intake_logs (date_str, created_at, plan_name, category, status, observed_bottle, vlm_verdict) "
+                "VALUES (?, ?, '日常降压药', 'medicine', 'wrong_bottle_blocked', '橙瓶', 'blocked')",
+                (yest, f"{yest} 08:40:00"),
+            )
+            conn.execute(
+                "INSERT INTO intake_logs (date_str, created_at, plan_name, category, status, observed_bottle, vlm_verdict) "
+                "VALUES (?, ?, '日常降压药', 'medicine', 'verified', '蓝绿瓶', 'ok')",
+                (tday, f"{tday} 08:35:00"),
+            )
+            for i in range(8):
+                conn.execute(
+                    "INSERT INTO intake_logs (date_str, created_at, plan_name, category, status, observed_bottle, vlm_verdict) "
+                    "VALUES (?, ?, '日常主动喝水', 'water', 'verified', '水杯', 'ok')",
+                    (tday, f"{tday} {9 + i:02d}:00:00"),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        w = mgr.get_weekly_report(days=7)
+        self.assertEqual(len(w["daily"]), 7)
+        self.assertEqual(w["total_med_done"], 2)
+        self.assertEqual(w["total_wrong_blocked"], 1)
+        self.assertEqual(w["water_goal_days"], 1)
+        self.assertEqual(w["avg_delay_min"], 10.0)
+        voice = mgr.build_weekly_voice_reply(days=7)
+        self.assertIn("这周吃药完成率", voice)
+        self.assertIn("喝水达标1天", voice)
+
+    def test_feishu_weekly_report_card(self):
+        """验证飞书近 7 天健康周报卡片构造与推送。"""
+        class _FakeResp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b'{"code":0,"msg":"ok"}'
+
+        fake_weekly = {
+            "ok": True,
+            "weekly": {
+                "days": 7,
+                "start_date": "2026-12-25",
+                "end_date": "2026-12-31",
+                "adherence_rate": 85.7,
+                "total_med_done": 18,
+                "total_med_target": 21,
+                "total_water_done": 42,
+                "water_goal_days": 5,
+                "avg_delay_min": 6.5,
+                "total_blocked": 1,
+                "trend_text": "本周服药非常规律，继续保持！",
+                "daily": [{"label": "12/31", "med_done": 3, "med_target": 3, "water_done": 8, "water_target": 8}],
+            },
+        }
+        orig_url = pc_bridge.FEISHU_WEBHOOK_URL
+        try:
+            pc_bridge.FEISHU_WEBHOOK_URL = "https://open.feishu.cn/open-apis/bot/v2/hook/test-weekly"
+            with mock.patch.object(pc_bridge, "_lubancat_json", return_value=fake_weekly), \
+                 mock.patch.object(urllib.request, "urlopen", return_value=_FakeResp()):
+                res = pc_bridge._send_feishu_weekly_report_sync(days=7)
+            self.assertTrue(res["sent"])
+        finally:
+            pc_bridge.FEISHU_WEBHOOK_URL = orig_url
+
 
 if __name__ == "__main__":
     unittest.main()

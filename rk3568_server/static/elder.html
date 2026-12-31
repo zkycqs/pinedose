@@ -79,6 +79,10 @@
 
     <button class="big-btn" onclick="speakSummary()">🔊 点我听今天吃了没</button>
 
+    <div id="weeklyBar" style="background:#ffffff; border:3px solid #38bdf8; border-radius:20px; padding:18px 22px; font-size:26px; font-weight:700; color:#0f172a; line-height:1.45;">
+      📊 本周健康总结：读取中...
+    </div>
+
     <div class="footer-tip">
       吃药时把药瓶拿到松果摄像头前，系统会自动核对并通知家人 · <a href="/" target="_blank" rel="noopener">返回控制台</a>
     </div>
@@ -149,6 +153,13 @@
       } catch (e) {
         document.getElementById('heroMain').textContent = '连接设备中...';
       }
+      try {
+        const wr = await fetch('/api/dose/weekly?days=7', { cache: 'no-store' });
+        const wd = await wr.json();
+        if (wd && wd.weekly) {
+          document.getElementById('weeklyBar').textContent = '📊 ' + wd.weekly.trend_text;
+        }
+      } catch (e) {}
     }
 
     async function speakSummary() {

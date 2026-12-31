@@ -659,6 +659,36 @@ def _push_feishu_async(title: str, detail: str, level: str = "green", item: str 
     ).start()
 
 
+def _send_feishu_weekly_report_sync(days: int = 7) -> dict:
+    """拉取鲁班猫2本地周级依从性统计并发送飞书每周健康简报卡。"""
+    try:
+        res = _lubancat_json(f"/api/dose/weekly?days={int(days)}")
+        w = res.get("weekly") or {}
+    except Exception as exc:
+        return {"ok": False, "sent": False, "reason": f"拉取周报失败: {exc}"}
+    lines = []
+    for d in w.get("daily", []):
+        bar = "✅" if (d.get("med_target", 0) > 0 and d.get("med_done", 0) >= d.get("med_target", 0)) else "▫️"
+        lines.append(
+            f"{bar} `{d['label']}` 吃药 `{d['med_done']}/{d['med_target']}` · 喝水 `{d['water_done']}/{d['water_target']}杯`"
+        )
+    detail = (
+        f"统计区间：`{w.get('start_date', '')} ~ {w.get('end_date', '')}`\n"
+        f"- **吃药综合完成率**：`{w.get('adherence_rate', 0)}%`（{w.get('total_med_done', 0)}/{w.get('total_med_target', 0)} 次）\n"
+        f"- **喝水达标天数**：`{w.get('water_goal_days', 0)}/{w.get('days', 7)}` 天（共 {w.get('total_water_done', 0)} 杯）\n"
+        f"- **平均服药偏移**：`{w.get('avg_delay_min', 0)}` 分钟 ｜ **防呆拦阻**：`{w.get('total_blocked', 0)}` 次\n"
+        + "\n".join(lines)
+        + f"\n> {w.get('trend_text', '')}"
+    )
+    return _send_feishu_card_sync(
+        title="📈 近 7 天健康依从性周报",
+        detail=detail,
+        level="blue",
+        item="本地 SQLite 周级健康记忆",
+        plan_name="PineDose 每周健康简报",
+    )
+
+
 def _sync_visual_gate_async(
     stage: str,
     emit: str,
@@ -1481,6 +1511,16 @@ def speak_server():
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path_only == "/api/feishu/weekly_report":
+                res = _send_feishu_weekly_report_sync(days=7)
+                body = json.dumps(res, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path_only == "/api/blackbox/dump":
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(min(length, 4096)) if length > 0 else b"{}"
@@ -1663,8 +1703,17 @@ def reminder_voice_watcher():
     last_msg = ""
     last_esc_seq = -1
     last_privacy_paused = False
+    last_weekly_push_key = ""
     while True:
         try:
+            # 0) 每周日晚 20:00 自动推送一次飞书周报卡（按 ISO 周号去重）
+            now_tm = time.localtime()
+            if now_tm.tm_wday == 6 and now_tm.tm_hour == 20 and now_tm.tm_min < 5 and FEISHU_WEBHOOK_URL.strip():
+                wk_key = time.strftime("%Y-W%W", now_tm)
+                if wk_key != last_weekly_push_key:
+                    last_weekly_push_key = wk_key
+                    threading.Thread(target=_send_feishu_weekly_report_sync, args=(7,), daemon=True).start()
+
             st = _lubancat_json("/api/status")
             rem = st.get("reminder") or {}
             g = st.get("gimbal") or {}

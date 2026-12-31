@@ -310,6 +310,29 @@
       </div>
     </div>
 
+    <!-- 本地周级依从性统计报表（纯本地 SQLite + 零依赖 SVG） -->
+    <div class="card" style="margin-bottom:18px;">
+      <div class="card-head">
+        <div class="card-title">
+          📊 近 7 天健康依从性周报（纯本地记忆）
+          <span id="weeklyRateBadge" class="tag tag-green">完成率 --%</span>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn-purple btn-sm" onclick="voiceWeeklyReport()">🔊 语音听本周总结</button>
+          <button type="button" class="btn-cyan btn-sm" onclick="pushFeishuWeekly()">📤 推送飞书周报卡</button>
+          <button type="button" class="btn-sm" onclick="refreshWeeklyReport()">刷新周报</button>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:12px;">
+        <div class="mini-stat"><div class="k">7 天服药完成率</div><div id="wkAdherence" class="v" style="color:var(--green);">--%</div></div>
+        <div class="mini-stat"><div class="k">喝水达标天数</div><div id="wkWaterDays" class="v" style="color:var(--cyan);">0 / 7 天</div></div>
+        <div class="mini-stat"><div class="k">平均服药偏移</div><div id="wkAvgDelay" class="v" style="color:#f8fafc;">0 分钟</div></div>
+        <div class="mini-stat"><div class="k">本周防呆拦阻</div><div id="wkBlocked" class="v" style="color:var(--amber);">0 次</div></div>
+      </div>
+      <div id="weeklySvgWrap" style="background:#091020; border:1px solid var(--border); border-radius:12px; padding:10px 12px; overflow-x:auto;"></div>
+      <div id="weeklyTrendText" style="margin-top:8px; font-size:12px; color:#94a3b8;">正在加载近 7 天本地依从性记忆...</div>
+    </div>
+
     <!-- 松果 CAM 实时追踪画面 -->
     <div class="card">
       <div class="card-head">
@@ -1236,9 +1259,86 @@
       showToast(d.message || "已暂停提醒");
     }
 
+    async function refreshWeeklyReport() {
+      try {
+        const res = await fetch("/api/dose/weekly?days=7", { cache: "no-store" });
+        const d = await res.json();
+        const w = d.weekly || {};
+        document.getElementById("weeklyRateBadge").textContent = `完成率 ${w.adherence_rate ?? 0}%`;
+        document.getElementById("wkAdherence").textContent = `${w.adherence_rate ?? 0}%`;
+        document.getElementById("wkWaterDays").textContent = `${w.water_goal_days ?? 0} / ${w.days ?? 7} 天`;
+        document.getElementById("wkAvgDelay").textContent = `${w.avg_delay_min ?? 0} 分钟`;
+        document.getElementById("wkBlocked").textContent = `${w.total_blocked ?? 0} 次`;
+        document.getElementById("weeklyTrendText").textContent = w.trend_text || "";
+
+        const daily = w.daily || [];
+        const W = 560, H = 136, padL = 26, padB = 26, padT = 16;
+        const plotH = H - padT - padB;
+        const step = daily.length ? (W - padL - 14) / daily.length : 70;
+        let bars = "";
+        daily.forEach((item, i) => {
+          const x = padL + i * step + 8;
+          const medH = Math.max(3, Math.round((Math.min(100, item.med_rate || 0) / 100) * plotH));
+          const watH = Math.max(3, Math.round((Math.min(100, item.water_rate || 0) / 100) * plotH));
+          const yMed = padT + (plotH - medH);
+          const yWat = padT + (plotH - watH);
+          bars += `<rect x="${x}" y="${yMed}" width="18" height="${medH}" rx="4" fill="#10b981"><title>${item.date} 吃药 ${item.med_done}/${item.med_target}</title></rect>`;
+          bars += `<rect x="${x + 22}" y="${yWat}" width="18" height="${watH}" rx="4" fill="#38bdf8"><title>${item.date} 喝水 ${item.water_done}/${item.water_target}杯</title></rect>`;
+          bars += `<text x="${x + 20}" y="${H - 8}" text-anchor="middle" fill="#94a3b8" font-size="11">${item.label}</text>`;
+        });
+        document.getElementById("weeklySvgWrap").innerHTML =
+          `<svg viewBox="0 0 ${W} ${H}" style="width:100%; max-width:680px; height:auto; display:block; margin:0 auto;">` +
+          `<line x1="${padL}" y1="${padT + plotH}" x2="${W - 10}" y2="${padT + plotH}" stroke="#334155" stroke-width="1"/>` +
+          bars +
+          `<rect x="${W - 135}" y="2" width="10" height="10" rx="2" fill="#10b981"/><text x="${W - 120}" y="11" fill="#cbd5e1" font-size="11">吃药%</text>` +
+          `<rect x="${W - 72}" y="2" width="10" height="10" rx="2" fill="#38bdf8"/><text x="${W - 57}" y="11" fill="#cbd5e1" font-size="11">喝水%</text>` +
+          `</svg>`;
+      } catch (e) {
+        // 静默忽略临时拉取失败
+      }
+    }
+
+    async function voiceWeeklyReport() {
+      try {
+        const res = await fetch("/api/tools/weekly_report", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ days: 7 }),
+        });
+        const d = await res.json();
+        if (d.message) {
+          showToast("周报播报：" + d.message);
+          fetch("http://127.0.0.1:18081/api/speak", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: d.message }),
+          }).catch(() => {});
+        }
+      } catch (e) {
+        showToast("周报语音查询失败");
+      }
+    }
+
+    async function pushFeishuWeekly() {
+      try {
+        showToast("正在生成并推送近 7 天飞书健康周报卡...");
+        const res = await fetch("http://127.0.0.1:18081/api/feishu/weekly_report", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const d = await res.json();
+        showToast(d.sent ? "✅ 飞书健康周报卡已发送至家属群！" : ("发送失败：" + (d.reason || "请检查飞书配置")));
+      } catch (e) {
+        showToast("无法连接本机飞书中继 (127.0.0.1:18081)");
+      }
+    }
+
     loadSnippet();
     refreshAll();
+    refreshWeeklyReport();
     setInterval(refreshAll, 250);
+    setInterval(refreshWeeklyReport, 15000);
   </script>
 </body>
 </html>

@@ -483,6 +483,171 @@ class PineDoseManager:
             reply += "今日服药计划已全部完成！"
         return reply
 
+    def get_weekly_report(self, days: int = 7) -> Dict:
+        """纯本地 SQLite 近 N 天依从性统计记忆（服药按时率、平均延迟、喝水达标天数、防呆拦阻汇总）。"""
+        n_days = max(1, min(30, int(days or 7)))
+        now_dt = self._now()
+        date_list = [
+            (now_dt - datetime.timedelta(days=offset)).strftime("%Y-%m-%d")
+            for offset in range(n_days - 1, -1, -1)
+        ]
+        start_date = date_list[0]
+        end_date = date_list[-1]
+
+        with self._lock, self._connect() as conn:
+            plans = [dict(r) for r in conn.execute("SELECT * FROM med_plans WHERE active = 1 ORDER BY id ASC").fetchall()]
+            logs = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM intake_logs WHERE date_str >= ? AND date_str <= ? ORDER BY id ASC",
+                    (start_date, end_date),
+                ).fetchall()
+            ]
+
+        med_daily_target = sum(int(p["daily_target"]) for p in plans if p["category"] != "water")
+        water_daily_target = sum(int(p["daily_target"]) for p in plans if p["category"] == "water") or 8
+        plan_sched_map: Dict[str, List[int]] = {}
+        for p in plans:
+            mins = []
+            for t in str(p.get("schedule_times", "")).split(","):
+                t = t.strip()
+                if ":" in t:
+                    try:
+                        hh, mm = map(int, t.split(":", 1))
+                        mins.append(hh * 60 + mm)
+                    except Exception:
+                        pass
+            plan_sched_map[p["name"]] = mins
+
+        by_day: Dict[str, Dict] = {}
+        for d_str in date_list:
+            by_day[d_str] = {
+                "date": d_str,
+                "label": d_str[5:].replace("-", "/"),
+                "med_done_by_plan": {},
+                "water_done": 0,
+                "wrong_blocked": 0,
+                "dup_blocked": 0,
+                "delays": [],
+            }
+
+        for lg in logs:
+            d_str = lg.get("date_str", "")
+            if d_str not in by_day:
+                continue
+            bucket = by_day[d_str]
+            st = lg.get("status", "")
+            cat = lg.get("category", "medicine")
+            pname = lg.get("plan_name", "")
+            if st == "verified":
+                if cat == "water":
+                    bucket["water_done"] += 1
+                else:
+                    bucket["med_done_by_plan"][pname] = bucket["med_done_by_plan"].get(pname, 0) + 1
+                    # 计算实际服药与最近计划时间的延迟（分钟）
+                    scheds = plan_sched_map.get(pname) or []
+                    if scheds and len(str(lg.get("created_at", ""))) >= 16:
+                        try:
+                            hm = str(lg["created_at"])[11:16]
+                            ah, am = map(int, hm.split(":"))
+                            act_m = ah * 60 + am
+                            nearest_diff = min((act_m - sm for sm in scheds), key=lambda x: abs(x))
+                            if -120 <= nearest_diff <= 360:
+                                bucket["delays"].append(nearest_diff)
+                        except Exception:
+                            pass
+            elif st == "wrong_bottle_blocked":
+                bucket["wrong_blocked"] += 1
+            elif st == "duplicate_blocked":
+                bucket["dup_blocked"] += 1
+
+        daily_items = []
+        total_med_done = 0
+        total_med_target = 0
+        total_water_done = 0
+        total_wrong = 0
+        total_dup = 0
+        water_goal_days = 0
+        all_delays: List[int] = []
+
+        plan_target_map = {p["name"]: int(p["daily_target"]) for p in plans if p["category"] != "water"}
+        for d_str in date_list:
+            b = by_day[d_str]
+            day_med_done = 0
+            for pn, cnt in b["med_done_by_plan"].items():
+                cap = plan_target_map.get(pn, cnt)
+                day_med_done += min(cnt, cap)
+            day_med_target = med_daily_target
+            med_rate = round(100.0 * day_med_done / day_med_target, 1) if day_med_target > 0 else 0.0
+            water_rate = round(min(100.0, 100.0 * b["water_done"] / water_daily_target), 1) if water_daily_target > 0 else 0.0
+            if b["water_done"] >= water_daily_target:
+                water_goal_days += 1
+            avg_d = round(sum(b["delays"]) / len(b["delays"]), 1) if b["delays"] else None
+            all_delays.extend(b["delays"])
+
+            total_med_done += day_med_done
+            total_med_target += day_med_target
+            total_water_done += b["water_done"]
+            total_wrong += b["wrong_blocked"]
+            total_dup += b["dup_blocked"]
+
+            daily_items.append({
+                "date": d_str,
+                "label": b["label"],
+                "med_done": day_med_done,
+                "med_target": day_med_target,
+                "med_rate": med_rate,
+                "water_done": b["water_done"],
+                "water_target": water_daily_target,
+                "water_rate": water_rate,
+                "wrong_blocked": b["wrong_blocked"],
+                "dup_blocked": b["dup_blocked"],
+                "avg_delay_min": avg_d,
+            })
+
+        adherence_rate = round(100.0 * total_med_done / total_med_target, 1) if total_med_target > 0 else 0.0
+        overall_delay = round(sum(all_delays) / len(all_delays), 1) if all_delays else 0.0
+
+        if total_wrong + total_dup > 0:
+            trend_text = f"近{n_days}天吃药完成率 {adherence_rate}%，共拦截 {total_wrong} 次错药与 {total_dup} 次重吃，安全守护在线。"
+        elif adherence_rate >= 85.0:
+            trend_text = f"近{n_days}天吃药完成率 {adherence_rate}%，服药非常规律，继续保持！"
+        elif total_med_done > 0:
+            trend_text = f"近{n_days}天吃药完成率 {adherence_rate}%，建议按提醒及时服药与补水。"
+        else:
+            trend_text = f"近{n_days}天尚无历史服药打卡记录，系统将持续本地统计。"
+
+        return {
+            "days": n_days,
+            "start_date": start_date,
+            "end_date": end_date,
+            "adherence_rate": adherence_rate,
+            "total_med_done": total_med_done,
+            "total_med_target": total_med_target,
+            "total_water_done": total_water_done,
+            "water_daily_target": water_daily_target,
+            "water_goal_days": water_goal_days,
+            "total_wrong_blocked": total_wrong,
+            "total_dup_blocked": total_dup,
+            "total_blocked": total_wrong + total_dup,
+            "avg_delay_min": overall_delay,
+            "trend_text": trend_text,
+            "daily": daily_items,
+        }
+
+    def build_weekly_voice_reply(self, days: int = 7) -> str:
+        """生成适合直接语音播报的简短近 7 天依从性总结。"""
+        w = self.get_weekly_report(days=days)
+        rate = int(round(w["adherence_rate"]))
+        wdays = w["water_goal_days"]
+        blocked = w["total_blocked"]
+        base = f"这周吃药完成率百分之{rate}，喝水达标{wdays}天。"
+        if blocked > 0:
+            return base + f"共拦截{blocked}次错拿或重吃，平时注意看瓶身哦。"
+        if rate >= 85:
+            return base + "非常规律，继续保持！"
+        return base + "记得按时吃药喝水哦。"
+
     def reset_logs(self):
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM intake_logs")
