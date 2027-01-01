@@ -105,7 +105,7 @@ class TemporalActionFSM:
                     return "hold_target", conf
                 return "ignore", conf
             if obj == "occluded_bottle":
-                if act in ("opening", "taking"):
+                if act in ("opening", "taking", "holding"):
                     return "unclear", conf
                 return "ignore", conf
             return "ignore", conf

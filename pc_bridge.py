@@ -1079,7 +1079,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
         if emit in ("unclear", "unclear_soft"):
             # Active Next-Best-View：瓶身遮挡/看不清时，云台先自动小步侧转换视角看清，同时播报短提示
             nbv_triggered = False
-            if (now_m - LAST_NBV_TS) >= 8.0:
+            if (now_m - LAST_NBV_TS) >= 6.0:
                 LAST_NBV_TS = now_m
                 try:
                     nbv_res = _lubancat_json("/api/gimbal/nbv_peek", {"step_idx": NBV_STEP_COUNTER})
@@ -1088,7 +1088,7 @@ def handle_vlm_verify_pipeline(frames_bytes, hand_crops=None, _already_locked: b
                     print(f"[NBV-PEEK] 遮挡自动换角 step={NBV_STEP_COUNTER} -> {nbv_res.get('to')}", flush=True)
                 except Exception as exc:
                     print(f"[NBV-PEEK] 换角失败: {exc}", flush=True)
-            if (now_m - LAST_UNCLEAR_TS) >= 12.0:
+            if (now_m - LAST_UNCLEAR_TS) >= 8.0:
                 LAST_UNCLEAR_TS = now_m
                 _speak_async("没看清，我换个角度看看。" if nbv_triggered else "没看清，转一下瓶身。")
             return {"ok": True, "action": emit, "nbv_triggered": nbv_triggered, "verdict": verdict, "fsm": fsm_out}
