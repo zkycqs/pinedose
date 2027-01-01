@@ -352,14 +352,16 @@ class PineSentryApp:
         )
         return snap
 
-    def nbv_peek(self, step_idx: int = 0, delta_pan: float = 12.0, delta_tilt: float = 6.0) -> Dict:
-        """主动下一最佳视角（Active Next-Best-View）：瓶身遮挡/模糊时小步侧转并微抬头换角度看清。"""
+    def nbv_peek(self, step_idx: int = 0, delta_pan: float = 12.0, delta_tilt: float = 4.0) -> Dict:
+        """主动下一最佳视角（Active Next-Best-View）：瓶身遮挡/模糊时小步左右交替侧转，Tilt 严格钳位在平视区防越仰越高。"""
         g_st = self.gimbal.get_status()
         cur_pan = float(g_st.get("pan", 90.0))
         cur_tilt = float(g_st.get("tilt", 90.0))
         sign = 1.0 if (int(step_idx) % 2 == 0) else -1.0
         target_pan = max(config.PAN_MIN_DEG, min(config.PAN_MAX_DEG, cur_pan + sign * abs(float(delta_pan))))
-        target_tilt = max(config.TILT_MIN_DEG, min(config.TILT_MAX_DEG, cur_tilt + abs(float(delta_tilt))))
+        # Tilt 不做单向累加：以 90° 平视中心交替微调，且严格限制在 [82°, 100°] 防越仰越高看天花板
+        base_tilt = max(82.0, min(98.0, cur_tilt))
+        target_tilt = max(82.0, min(100.0, base_tilt + sign * abs(float(delta_tilt))))
         self.gimbal.quiet_udp_tracking(seconds=1.8)
         self.gimbal.set_idle_release_delay(4.0)
         new_st = self.gimbal.set_target(pan=target_pan, tilt=target_tilt, source="nbv-peek", speed_dps=42.0)
