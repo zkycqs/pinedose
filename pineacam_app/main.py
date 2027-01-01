@@ -35,7 +35,7 @@ POSE_MODEL_PATH = "/root/models/yolo11n_pose.mud"
 FACE_MODEL_PATH = "/root/models/yolo11s_face.mud"
 
 # 可通过环境变量指定 RK3568 云台主机 IP（默认经纯 Wi-Fi 中继直通鲁班猫2）
-GIMBAL_HOST = os.environ.get("PINEDOSE_GIMBAL_HOST", "10.232.11.110")
+GIMBAL_HOST = os.environ.get("PINEDOSE_GIMBAL_HOST", "10.61.150.110")
 GIMBAL_UDP_PORT = int(os.environ.get("PINEDOSE_UDP_PORT", "8081"))
 VLM_BRIDGE_URL = os.environ.get("PINEDOSE_VLM_URL", f"http://{GIMBAL_HOST}:18081/api/vlm_verify")
 APRILTAG_EVENT_URL = VLM_BRIDGE_URL.replace("/api/vlm_verify", "/api/apriltag_event")
@@ -231,11 +231,11 @@ def crop_hand_roi_jpeg(img, target, img_w: int, img_h: int):
     wrists.sort(key=lambda p: p[1])
     if len(wrists) == 2 and abs(wrists[0][1] - wrists[1][1]) < 90 and abs(wrists[0][0] - wrists[1][0]) < 220:
         cx = int((wrists[0][0] + wrists[1][0]) * 0.5)
-        cy = int((wrists[0][1] + wrists[1][1]) * 0.5) - 24
+        cy = int((wrists[0][1] + wrists[1][1]) * 0.5) - 36
     else:
         cx = int(wrists[0][0])
-        cy = int(wrists[0][1]) - 24
-    box = 240
+        cy = int(wrists[0][1]) - 36
+    box = 280
     rx = max(0, min(img_w - box, cx - box // 2))
     ry = max(0, min(img_h - box, cy - box // 2))
     rw = min(box, img_w - rx)
@@ -331,26 +331,34 @@ def extract_observation_from_pose(objs, img_w: int, img_h: int, now: float, hand
         my = max(0.05, (sum(shoulder_ys) / len(shoulder_ys) - target.h * 0.08) / float(img_h))
 
     cx, cy = mx, my
-    # 嘴+手双锚点强化构图：活跃手腕(9/10)出现时，以 58% 嘴 + 42% 手（hand_weight）把嘴和手里药瓶/水杯共同锁在画面中央；
-    # 上游已由 One Euro Filter + 单帧跳变门限保护，可放心放大手部权重且 0 爆冲
-    hw = max(0.0, min(0.65, float(hand_weight)))
+    # 动态「平时锁脸、举手主锁手」构图：
+    # 检测到手抬起至胸前/嘴边持物区时，排除垂放闲置手、仅锁最高活跃手（或双手中心）并上移 0.06 对准手中瓶/杯，
+    # 权重自动拉升至 0.78（主锁手部持物区），让药瓶始终位于画面中央；手放下后自然平滑回落锁脸。
+    base_hw = max(0.0, min(0.85, float(hand_weight)))
     pts = getattr(target, "points", None) or []
-    if hw > 0.0 and len(pts) >= 22:
-        active_wxs, active_wys = [], []
+    if base_hw > 0.0 and len(pts) >= 22:
+        active_wrists = []
         for w_idx in (9, 10):
             wx, wy = pts[w_idx * 2], pts[w_idx * 2 + 1]
             if wx > 0 and wy > 0:
                 nwx, nwy = wx / float(img_w), wy / float(img_h)
-                # 放宽手部捕获区：只要手出现在身体前侧/胸口/嘴边/举物区，立即纳入嘴+手联合追踪
-                if abs(nwx - mx) <= 0.55 and -0.30 <= (nwy - my) <= 0.65:
-                    active_wxs.append(nwx)
-                    active_wys.append(nwy)
-        if active_wxs:
-            # 优先以位置更高（最靠近嘴/镜头）的手或双手中心作为手部锚点
-            avg_wx = sum(active_wxs) / len(active_wxs)
-            avg_wy = sum(active_wys) / len(active_wys)
-            dx_bias = max(-0.24, min(0.24, (avg_wx - mx) * hw))
-            dy_bias = max(-0.18, min(0.22, (avg_wy - my) * hw))
+                if abs(nwx - mx) <= 0.60 and -0.35 <= (nwy - my) <= 0.62:
+                    active_wrists.append((nwx, nwy))
+        if active_wrists:
+            # 按高度排序，优先选位置最高（y 最小）的举物手；仅当双手高度接近时取双手中心
+            active_wrists.sort(key=lambda p: p[1])
+            if len(active_wrists) == 2 and abs(active_wrists[0][1] - active_wrists[1][1]) <= 0.16:
+                hand_x = (active_wrists[0][0] + active_wrists[1][0]) * 0.5
+                hand_y = (active_wrists[0][1] + active_wrists[1][1]) * 0.5
+            else:
+                hand_x, hand_y = active_wrists[0]
+            # 锚点从手腕微上移 0.06，精准对准掌心握持的药瓶/水杯
+            hand_y = max(0.05, hand_y - 0.06)
+            # 若手抬到胸前/脸部附近（举瓶/喝水态），主锁手权重拉升至 0.78
+            is_raised = (hand_y - my) <= 0.42
+            eff_hw = max(base_hw, 0.78) if is_raised else base_hw
+            dx_bias = max(-0.42, min(0.42, (hand_x - mx) * eff_hw))
+            dy_bias = max(-0.35, min(0.35, (hand_y - my) * eff_hw))
             cx = mx + dx_bias
             cy = my + dy_bias
 
@@ -655,6 +663,16 @@ def main():
                 else:
                     target = None
                     obs = DetectionObservation(detected=False, timestamp=now)
+
+            # AprilTag 锁瓶优先：若画面中刚识别到药瓶标签，优先将追踪准星吸附到药瓶中心（80% 药瓶 + 20% 脸部）
+            if obs.detected and cached_tags:
+                live_tags = [ct for ct in cached_tags if now < ct[5]]
+                if live_tags:
+                    _, tx0, ty0, tw0, th0, _ = live_tags[0]
+                    tag_cx = max(0.0, min(1.0, (tx0 + tw0 * 0.5) / float(w)))
+                    tag_cy = max(0.0, min(1.0, (ty0 + th0 * 0.5) / float(h)))
+                    obs.cx = obs.cx * 0.20 + tag_cx * 0.80
+                    obs.cy = obs.cy * 0.20 + tag_cy * 0.80
 
             with tune_lock:
                 pan, tilt, info = tracker.update(obs)
